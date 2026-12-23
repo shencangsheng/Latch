@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#222226"/>
+      <stop offset="100%" stop-color="#141417"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="35%" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="primaryPiece" x1="270" y1="270" x2="590" y2="754" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e4e4e7"/>
+    </linearGradient>
+    <linearGradient id="secondaryPiece" x1="434" y1="270" x2="754" y2="754" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d4d4d8"/>
+      <stop offset="100%" stop-color="#a1a1aa"/>
+    </linearGradient>
+    <filter id="dropShadow" x="-12%" y="-12%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <filter id="glyphShadow" x="-12%" y="-12%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <!-- macOS continuous squircle base -->
+  <path d="M 383.41 100.00 L 640.59 100.00 C 722.19 100.00, 763.00 100.00, 799.79 113.89 C 854.88 131.34, 892.66 169.12, 910.11 224.21 C 924.00 261.00, 924.00 301.81, 924.00 383.41 L 924.00 640.59 C 924.00 722.19, 924.00 763.00, 910.11 799.79 C 892.66 854.88, 854.88 892.66, 799.79 910.11 C 763.00 924.00, 722.19 924.00, 640.59 924.00 L 383.41 924.00 C 301.81 924.00, 261.00 924.00, 224.21 910.11 C 169.12 892.66, 131.34 854.88, 113.89 799.79 C 100.00 763.00, 100.00 722.19, 100.00 640.59 L 100.00 383.41 C 100.00 301.81, 100.00 261.00, 113.89 224.21 C 131.34 169.12, 169.12 131.34, 224.21 113.89 C 261.00 100.00, 301.81 100.00, 383.41 100.00 Z" fill="#18181b" filter="url(#dropShadow)"/>
+  <path d="M 382.36 102.00 L 641.64 102.00 C 722.37 102.00, 762.73 102.00, 799.13 115.74 C 853.62 133.01, 890.99 170.38, 908.26 224.87 C 922.00 261.27, 922.00 301.63, 922.00 382.36 L 922.00 641.64 C 922.00 722.37, 922.00 762.73, 908.26 799.13 C 890.99 853.62, 853.62 890.99, 799.13 908.26 C 762.73 922.00, 722.37 922.00, 641.64 922.00 L 382.36 922.00 C 301.63 922.00, 261.27 922.00, 224.87 908.26 C 170.38 890.99, 133.01 853.62, 115.74 799.13 C 102.00 762.73, 102.00 722.37, 102.00 641.64 L 102.00 382.36 C 102.00 301.63, 102.00 261.27, 115.74 224.87 C 133.01 170.38, 170.38 133.01, 224.87 115.74 C 261.27 102.00, 301.63 102.00, 382.36 102.00 Z" fill="none" stroke="url(#rimGrad)" stroke-width="3"/>
+
+  <!-- Latch interlocking L-clasp mark (centered 270..754, 484x484) -->
+  <g filter="url(#glyphShadow)">
+    <!-- Bottom-left primary L-latch -->
+    <path d="M 294 270 H 348 A 24 24 0 0 1 372 294 V 652 H 492 V 562 A 24 24 0 0 1 516 538 H 570 A 24 24 0 0 1 594 562 V 730 A 24 24 0 0 1 570 754 H 294 A 24 24 0 0 1 270 730 V 294 A 24 24 0 0 1 294 270 Z" fill="url(#primaryPiece)"/>
+
+    <!-- Top-right interlocking counterpart (180-deg rotational symmetry) -->
+    <path d="M 730 754 H 676 A 24 24 0 0 1 652 730 V 372 H 532 V 462 A 24 24 0 0 1 508 486 H 454 A 24 24 0 0 1 430 462 V 294 A 24 24 0 0 1 454 270 H 730 A 24 24 0 0 1 754 294 V 730 A 24 24 0 0 1 730 754 Z" fill="url(#secondaryPiece)"/>
+  </g>
+</svg>
