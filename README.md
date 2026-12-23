@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Rust-2021-000000?logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
 </p>
 
 ---
@@ -122,3 +123,7 @@ All local workspace metadata and handoff snapshots are stored under `~/.latch/`:
 
 - **Desktop Shell & Backend**: Tauri v2, Rust, `rusqlite` (bundled SQLite), `portable-pty`, `tokio`, `reqwest`
 - **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, Zustand, `react-markdown` + `remark-gfm`, `xterm.js`, `lucide-react`
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).

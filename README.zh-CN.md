@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Rust-2021-000000?logo=rust&logoColor=white" alt="Rust" />
+  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" />
 </p>
 
 ---
@@ -122,3 +123,7 @@ Latch/
 
 - **桌面端壳与后端**：Tauri v2、Rust、`rusqlite`（内置 SQLite）、`portable-pty`、`tokio`、`reqwest`
 - **前端**：React 19、TypeScript、Vite 6、Tailwind CSS v4、Zustand、`react-markdown` + `remark-gfm`、`xterm.js`、`lucide-react`
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源。
