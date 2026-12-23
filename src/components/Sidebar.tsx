@@ -3,16 +3,20 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  FolderDown,
   FolderOpen,
   FolderPlus,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Settings,
   Trash2,
 } from "lucide-react";
 import { useWorkbenchStore } from "../state/useWorkbenchStore";
-import type { EngineKind, ThreadRecord, VaultSession } from "../types";
+import type { EngineKind, Project, ThreadRecord, VaultSession } from "../types";
 import { CreateProjectModal } from "./CreateProjectModal";
+import { ImportProjectsModal } from "./ImportProjectsModal";
 import { SettingsModal } from "./SettingsModal";
 import {
   GROUP_BY_LABELS,
@@ -26,6 +30,70 @@ import {
 type ConversationEntry =
   | { kind: "thread"; thread: ThreadRecord }
   | { kind: "vault"; session: VaultSession };
+
+const PINNED_PROJECTS_STORAGE_KEY = "latch.sidebar.pinnedProjects.v1";
+const COLLAPSED_STORAGE_KEY = "latch.sidebar.collapsedGroups.v1";
+
+function loadPinnedProjectIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PINNED_PROJECTS_STORAGE_KEY);
+    if (raw === null) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    return [];
+  }
+}
+
+function savePinnedProjectIds(ids: string[]): void {
+  try {
+    window.localStorage.setItem(
+      PINNED_PROJECTS_STORAGE_KEY,
+      JSON.stringify(ids)
+    );
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+function loadCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_STORAGE_KEY);
+    if (raw === null) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return {};
+    }
+    const out: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "boolean") {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveCollapsedGroups(groups: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(groups));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
 
 function formatPct(val: number | null): string {
   if (val === null) {
@@ -73,16 +141,49 @@ function sortEntries(
   });
 }
 
-function sortThreads(
-  list: ThreadRecord[],
-  sortBy: SidebarSortBy
-): ThreadRecord[] {
-  return [...list].sort((a, b) => {
-    if (sortBy === "title") {
-      return a.title.localeCompare(b.title, "zh-CN");
+function normalizePath(p: string): string {
+  const trimmed = p.trim();
+  return trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") : trimmed;
+}
+
+function vaultSessionKey(sess: VaultSession): string {
+  return `${sess.engine}:${sess.nativeId}`;
+}
+
+function matchVaultToProjectId(
+  sess: VaultSession,
+  projects: Project[]
+): string | null {
+  if (sess.cwd === null || sess.cwd.trim().length === 0) {
+    return null;
+  }
+  const cwd = normalizePath(sess.cwd);
+  let bestProjectId: string | null = null;
+  let bestLen = -1;
+
+  for (const proj of projects) {
+    const folders =
+      proj.folders.length > 0
+        ? proj.folders
+        : proj.rootPath.trim().length > 0
+          ? [proj.rootPath]
+          : [];
+    for (const rawFolder of folders) {
+      const folder = normalizePath(rawFolder);
+      if (folder.length === 0) {
+        continue;
+      }
+      const isMatch =
+        cwd === folder ||
+        cwd.startsWith(`${folder}/`) ||
+        cwd.startsWith(`${folder}\\`);
+      if (isMatch && folder.length > bestLen) {
+        bestLen = folder.length;
+        bestProjectId = proj.id;
+      }
     }
-    return b.updatedAt - a.updatedAt;
-  });
+  }
+  return bestProjectId;
 }
 
 const APP_GROUP_META: { engine: EngineKind; label: string }[] = [
@@ -112,9 +213,13 @@ export function Sidebar() {
   );
   const [collapsedGroups, setCollapsedGroups] = useState<
     Record<string, boolean>
-  >({});
+  >(() => loadCollapsedGroups());
+  const [pinnedProjectIds, setPinnedProjectIds] = useState<string[]>(() =>
+    loadPinnedProjectIds()
+  );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [importProjectsOpen, setImportProjectsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const handleViewOptionsChange = (next: SidebarViewOptions) => {
@@ -123,11 +228,48 @@ export function Sidebar() {
   };
 
   const toggleGroup = (groupKey: string) => {
-    setCollapsedGroups((prev) => ({
-      ...prev,
-      [groupKey]: prev[groupKey] !== true,
-    }));
+    setCollapsedGroups((prev) => {
+      const next = {
+        ...prev,
+        [groupKey]: prev[groupKey] !== true,
+      };
+      saveCollapsedGroups(next);
+      return next;
+    });
   };
+
+  const pinnedProjectIdSet = useMemo(
+    () => new Set(pinnedProjectIds),
+    [pinnedProjectIds]
+  );
+
+  const togglePinProject = (projectId: string) => {
+    setPinnedProjectIds((prev) => {
+      const exists = prev.includes(projectId);
+      const next = exists
+        ? prev.filter((id) => id !== projectId)
+        : [projectId, ...prev];
+      savePinnedProjectIds(next);
+      return next;
+    });
+  };
+
+  const pinnedProjects = useMemo(() => {
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const out: Project[] = [];
+    for (const id of pinnedProjectIds) {
+      const proj = byId.get(id);
+      if (proj !== undefined) {
+        out.push(proj);
+      }
+    }
+    return out;
+  }, [projects, pinnedProjectIds]);
+
+  const unpinnedProjects = useMemo(
+    () => projects.filter((p) => !pinnedProjectIdSet.has(p.id)),
+    [projects, pinnedProjectIdSet]
+  );
 
   const projectNameMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -159,6 +301,17 @@ export function Sidebar() {
     [vaultSessions, viewOptions.engineFilter, viewOptions.showVaultSessions]
   );
 
+  const vaultProjectMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const sess of filteredVaults) {
+      const matchedId = matchVaultToProjectId(sess, projects);
+      if (matchedId !== null) {
+        map[vaultSessionKey(sess)] = matchedId;
+      }
+    }
+    return map;
+  }, [filteredVaults, projects]);
+
   const allEntries = useMemo<ConversationEntry[]>(() => {
     const combined: ConversationEntry[] = [
       ...filteredThreads.map((thread) => ({ kind: "thread" as const, thread })),
@@ -172,10 +325,12 @@ export function Sidebar() {
       ...filteredThreads
         .filter((t) => t.projectId === null)
         .map((thread) => ({ kind: "thread" as const, thread })),
-      ...filteredVaults.map((session) => ({ kind: "vault" as const, session })),
+      ...filteredVaults
+        .filter((s) => vaultProjectMap[vaultSessionKey(s)] === undefined)
+        .map((session) => ({ kind: "vault" as const, session })),
     ];
     return sortEntries(combined, viewOptions.sortBy);
-  }, [filteredThreads, filteredVaults, viewOptions.sortBy]);
+  }, [filteredThreads, filteredVaults, vaultProjectMap, viewOptions.sortBy]);
 
   const renderThreadRow = (t: ThreadRecord, showProjectHint = false) => {
     const active = activeThreadId === t.id;
@@ -224,23 +379,39 @@ export function Sidebar() {
     );
   };
 
-  const renderVaultRow = (sess: VaultSession) => {
+  const renderVaultRow = (sess: VaultSession, showProjectHint = false) => {
     const isSelected =
       activeVaultSession !== null &&
       activeVaultSession.nativeId === sess.nativeId;
+    const matchedProjId = vaultProjectMap[vaultSessionKey(sess)];
+    const projName =
+      showProjectHint && matchedProjId !== undefined
+        ? projectNameMap[matchedProjId]
+        : undefined;
     return (
       <button
         key={`${sess.engine}-${sess.nativeId}`}
         type="button"
         onClick={() => void openVaultSession(sess)}
-        title={`${sess.title} (${sess.engine === "codex" ? "Codex 原生" : "Antigravity 原生"})`}
+        title={
+          projName !== undefined
+            ? `${sess.title} · ${projName} (${sess.engine === "codex" ? "Codex 原生" : "Antigravity 原生"})`
+            : `${sess.title} (${sess.engine === "codex" ? "Codex 原生" : "Antigravity 原生"})`
+        }
         className={`w-full text-left px-2.5 py-2 rounded-md text-[13.5px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
           isSelected
             ? "bg-white border border-[#d1d5db] text-[#171717] font-medium"
             : "border border-transparent text-[#374151] hover:bg-[#eef0f2]"
         }`}
       >
-        <span className="truncate flex-1">{sess.title}</span>
+        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+          <span className="truncate">{sess.title}</span>
+          {projName !== undefined && (
+            <span className="text-[11.5px] text-[#9ca3af] shrink-0 truncate max-w-[76px]">
+              {projName}
+            </span>
+          )}
+        </div>
         <span className="text-xs text-[#9ca3af] shrink-0 font-mono">
           {formatRelativeTime(sess.updatedAt)}
         </span>
@@ -251,7 +422,100 @@ export function Sidebar() {
   const renderEntryRow = (entry: ConversationEntry, showProjectHint = false) =>
     entry.kind === "thread"
       ? renderThreadRow(entry.thread, showProjectHint)
-      : renderVaultRow(entry.session);
+      : renderVaultRow(entry.session, showProjectHint);
+
+  const renderProjectGroup = (proj: Project, isPinned: boolean) => {
+    const projEntries = sortEntries(
+      [
+        ...filteredThreads
+          .filter((t) => t.projectId === proj.id)
+          .map((thread) => ({
+            kind: "thread" as const,
+            thread,
+          })),
+        ...filteredVaults
+          .filter((s) => vaultProjectMap[vaultSessionKey(s)] === proj.id)
+          .map((session) => ({
+            kind: "vault" as const,
+            session,
+          })),
+      ],
+      viewOptions.sortBy
+    );
+    const groupKey = `proj:${proj.id}`;
+    const isCollapsed = collapsedGroups[groupKey] === true;
+    return (
+      <div key={proj.id} className="space-y-0.5">
+        <div
+          title={[
+            proj.folders.length > 0
+              ? `文件夹 (${proj.folders.length})：${proj.folders.join("、")}`
+              : "未绑定本地文件夹",
+            proj.defaultModel !== null
+              ? `默认模型：${proj.defaultEngine === "antigravity" ? "Antigravity" : "Codex"} · ${proj.defaultModel}`
+              : null,
+          ]
+            .filter((part): part is string => part !== null)
+            .join("\n")}
+          className="group flex items-center justify-between px-2.5 py-2 rounded-md hover:bg-[#eef0f2] text-sm text-[#374151]"
+        >
+          <button
+            type="button"
+            onClick={() => toggleGroup(groupKey)}
+            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+          >
+            {isCollapsed ? (
+              <Folder className="w-4 h-4 text-[#6b7280] shrink-0" />
+            ) : (
+              <FolderOpen className="w-4 h-4 text-[#6b7280] shrink-0" />
+            )}
+            <span className="truncate font-medium text-[#171717]">
+              {proj.name}
+            </span>
+            {projEntries.length > 0 && (
+              <span className="text-xs font-mono text-[#9ca3af] shrink-0">
+                {projEntries.length}
+              </span>
+            )}
+          </button>
+          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
+            <button
+              type="button"
+              onClick={() => togglePinProject(proj.id)}
+              title={isPinned ? "取消置顶项目" : "置顶项目"}
+              className="p-1 rounded hover:bg-[#e5e7eb] text-[#6b7280] hover:text-[#171717] cursor-pointer"
+            >
+              {isPinned ? (
+                <PinOff className="w-3.5 h-3.5" />
+              ) : (
+                <Pin className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void createNewThread(proj.id)}
+              title={`在 ${proj.name} 中新建对话`}
+              className="p-1 rounded hover:bg-[#e5e7eb] text-[#6b7280] hover:text-[#171717] cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {!isCollapsed && (
+          <div className="pl-6 space-y-0.5">
+            {projEntries.length === 0 ? (
+              <div className="px-2.5 py-1.5 text-xs text-[#9ca3af]">
+                暂无对话
+              </div>
+            ) : (
+              projEntries.map((entry) => renderEntryRow(entry, false))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside className="w-80 shrink-0 h-full bg-[#f8f9fa] border-r border-[#e5e7eb] flex flex-col select-none">
@@ -317,85 +581,100 @@ export function Sidebar() {
         {/* Mode 1: Group By Project (Default) */}
         {viewOptions.groupBy === "project" && (
           <>
+            {/* Top-Level Pinned Projects Section */}
+            <div className="space-y-1.5">
+              <div className="px-2 py-0.5 flex items-center justify-between text-xs font-medium text-[#6b7280]">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup("section:pinnedProjects")}
+                  title={
+                    collapsedGroups["section:pinnedProjects"] === true
+                      ? "展开置顶"
+                      : "收起置顶"
+                  }
+                  className="flex items-center gap-1 min-w-0 hover:text-[#171717] transition-colors cursor-pointer"
+                >
+                  {collapsedGroups["section:pinnedProjects"] === true ? (
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <Pin className="w-3 h-3 shrink-0" />
+                  <span>置顶</span>
+                  {pinnedProjects.length > 0 && (
+                    <span className="font-mono text-[#9ca3af] ml-0.5">
+                      {pinnedProjects.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {collapsedGroups["section:pinnedProjects"] !== true && (
+                <div className="space-y-0.5">
+                  {pinnedProjects.length === 0 ? (
+                    <div className="px-2.5 py-1.5 text-xs text-[#9ca3af]">
+                      悬停项目点击图钉可置顶
+                    </div>
+                  ) : (
+                    pinnedProjects.map((proj) => renderProjectGroup(proj, true))
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Projects Section (Collapsible Folders) */}
             <div className="space-y-1.5">
               <div className="px-2 py-0.5 flex items-center justify-between text-xs font-medium text-[#6b7280]">
                 <span>项目</span>
-                <button
-                  type="button"
-                  onClick={() => setCreateProjectOpen(true)}
-                  title="创建项目"
-                  className="p-1 rounded hover:bg-[#e5e7eb] text-[#6b7280] hover:text-[#171717] cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setImportProjectsOpen(true)}
+                    title="从 Codex / Antigravity 导入项目"
+                    className="p-1 rounded hover:bg-[#e5e7eb] text-[#6b7280] hover:text-[#171717] cursor-pointer"
+                  >
+                    <FolderDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateProjectOpen(true)}
+                    title="创建项目"
+                    className="p-1 rounded hover:bg-[#e5e7eb] text-[#6b7280] hover:text-[#171717] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {projects.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setCreateProjectOpen(true)}
-                  className="w-full px-2.5 py-2 rounded-md text-left text-[13.5px] text-[#6b7280] hover:bg-[#eef0f2] hover:text-[#171717] flex items-center gap-2.5 cursor-pointer"
-                >
-                  <FolderPlus className="w-4 h-4 shrink-0" />
-                  <span>创建项目...</span>
-                </button>
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setCreateProjectOpen(true)}
+                    className="w-full px-2.5 py-2 rounded-md text-left text-[13.5px] text-[#6b7280] hover:bg-[#eef0f2] hover:text-[#171717] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <FolderPlus className="w-4 h-4 shrink-0" />
+                    <span>创建项目...</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportProjectsOpen(true)}
+                    title="从本机 Codex / Antigravity 导入已有项目"
+                    className="w-full px-2.5 py-2 rounded-md text-left text-[13.5px] text-[#6b7280] hover:bg-[#eef0f2] hover:text-[#171717] flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <FolderDown className="w-4 h-4 shrink-0" />
+                    <span>导入项目...</span>
+                  </button>
+                </div>
+              ) : unpinnedProjects.length === 0 ? (
+                <div className="px-2.5 py-1.5 text-xs text-[#9ca3af]">
+                  所有项目均已置顶
+                </div>
               ) : (
                 <div className="space-y-0.5">
-                  {projects.map((proj) => {
-                    const projThreads = sortThreads(
-                      filteredThreads.filter((t) => t.projectId === proj.id),
-                      viewOptions.sortBy
-                    );
-                    const groupKey = `proj:${proj.id}`;
-                    const isCollapsed = collapsedGroups[groupKey] === true;
-                    return (
-                      <div key={proj.id} className="space-y-0.5">
-                        <div
-                          title={[
-                            proj.folders.length > 0
-                              ? `文件夹 (${proj.folders.length})：${proj.folders.join("、")}`
-                              : "未绑定本地文件夹",
-                            proj.defaultModel !== null
-                              ? `默认模型：${proj.defaultEngine === "antigravity" ? "Antigravity" : "Codex"} · ${proj.defaultModel}`
-                              : null,
-                          ]
-                            .filter((part): part is string => part !== null)
-                            .join("\n")}
-                          className="group flex items-center justify-between px-2.5 py-2 rounded-md hover:bg-[#eef0f2] text-sm text-[#374151]"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => toggleGroup(groupKey)}
-                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                          >
-                            {isCollapsed ? (
-                              <Folder className="w-4 h-4 text-[#6b7280] shrink-0" />
-                            ) : (
-                              <FolderOpen className="w-4 h-4 text-[#6b7280] shrink-0" />
-                            )}
-                            <span className="truncate font-medium text-[#171717]">
-                              {proj.name}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void createNewThread(proj.id)}
-                            title={`在 ${proj.name} 中新建对话`}
-                            className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[#e5e7eb] text-[#6b7280] hover:text-[#171717] cursor-pointer"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        {!isCollapsed && projThreads.length > 0 && (
-                          <div className="pl-6 space-y-0.5">
-                            {projThreads.map((t) => renderThreadRow(t, false))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {unpinnedProjects.map((proj) =>
+                    renderProjectGroup(proj, false)
+                  )}
                 </div>
               )}
             </div>
@@ -403,7 +682,28 @@ export function Sidebar() {
             {/* Standalone Conversations + Native History */}
             <div className="space-y-1.5">
               <div className="px-2 py-0.5 flex items-center justify-between text-xs font-medium text-[#6b7280]">
-                <span>对话</span>
+                <button
+                  type="button"
+                  onClick={() => toggleGroup("section:conversations")}
+                  title={
+                    collapsedGroups["section:conversations"] === true
+                      ? "展开对话"
+                      : "收起对话"
+                  }
+                  className="flex items-center gap-1 min-w-0 hover:text-[#171717] transition-colors cursor-pointer"
+                >
+                  {collapsedGroups["section:conversations"] === true ? (
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>对话</span>
+                  {standaloneEntries.length > 0 && (
+                    <span className="font-mono text-[#9ca3af] ml-0.5">
+                      {standaloneEntries.length}
+                    </span>
+                  )}
+                </button>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -424,15 +724,19 @@ export function Sidebar() {
                 </div>
               </div>
 
-              <div className="space-y-0.5">
-                {standaloneEntries.length === 0 ? (
-                  <div className="px-2.5 py-2 text-xs text-[#9ca3af]">
-                    暂无符合条件的对话
-                  </div>
-                ) : (
-                  standaloneEntries.map((entry) => renderEntryRow(entry, false))
-                )}
-              </div>
+              {collapsedGroups["section:conversations"] !== true && (
+                <div className="space-y-0.5">
+                  {standaloneEntries.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs text-[#9ca3af]">
+                      暂无符合条件的对话
+                    </div>
+                  ) : (
+                    standaloneEntries.map((entry) =>
+                      renderEntryRow(entry, false)
+                    )
+                  )}
+                </div>
+              )}
             </div>
           </>
         )}
@@ -600,7 +904,26 @@ export function Sidebar() {
         {viewOptions.groupBy === "none" && (
           <div className="space-y-1.5">
             <div className="px-2 py-0.5 flex items-center justify-between text-xs font-medium text-[#6b7280]">
-              <span>全部对话 ({allEntries.length})</span>
+              <button
+                type="button"
+                onClick={() => toggleGroup("section:allConversations")}
+                title={
+                  collapsedGroups["section:allConversations"] === true
+                    ? "展开全部对话"
+                    : "收起全部对话"
+                }
+                className="flex items-center gap-1 min-w-0 hover:text-[#171717] transition-colors cursor-pointer"
+              >
+                {collapsedGroups["section:allConversations"] === true ? (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>全部对话</span>
+                <span className="font-mono text-[#9ca3af] ml-0.5">
+                  {allEntries.length}
+                </span>
+              </button>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -621,15 +944,17 @@ export function Sidebar() {
               </div>
             </div>
 
-            <div className="space-y-0.5">
-              {allEntries.length === 0 ? (
-                <div className="px-2.5 py-2 text-xs text-[#9ca3af]">
-                  暂无符合条件的对话
-                </div>
-              ) : (
-                allEntries.map((entry) => renderEntryRow(entry, true))
-              )}
-            </div>
+            {collapsedGroups["section:allConversations"] !== true && (
+              <div className="space-y-0.5">
+                {allEntries.length === 0 ? (
+                  <div className="px-2.5 py-2 text-xs text-[#9ca3af]">
+                    暂无符合条件的对话
+                  </div>
+                ) : (
+                  allEntries.map((entry) => renderEntryRow(entry, true))
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -704,6 +1029,12 @@ export function Sidebar() {
       <CreateProjectModal
         open={createProjectOpen}
         onClose={() => setCreateProjectOpen(false)}
+      />
+
+      {/* Import Projects Modal */}
+      <ImportProjectsModal
+        open={importProjectsOpen}
+        onClose={() => setImportProjectsOpen(false)}
       />
 
       {/* Global Settings Modal */}

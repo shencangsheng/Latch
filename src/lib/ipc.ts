@@ -8,6 +8,7 @@ import type {
   GitStatusSummary,
   HandoffResult,
   ModelOption,
+  NativeProjectCandidate,
   Project,
   SegmentRecord,
   ThreadRecord,
@@ -154,6 +155,8 @@ export const ipc = {
     invoke<void>("threads_save_timeline", { threadId, items }),
 
   vaultScan: (limit = 40) => invoke<VaultSession[]>("vault_scan", { limit }),
+  vaultScanProjects: () =>
+    invoke<NativeProjectCandidate[]>("vault_scan_projects"),
   vaultReadAgyTranscript: (conversationId: string) =>
     invoke<TranscriptMessage[]>("vault_read_agy_transcript", {
       conversationId,

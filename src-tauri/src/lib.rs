@@ -52,6 +52,7 @@ pub fn run() {
             commands::threads_get_timeline,
             commands::threads_save_timeline,
             commands::vault_scan,
+            commands::vault_scan_projects,
             commands::vault_read_agy_transcript,
             commands::vault_read_codex_transcript,
             commands::hub_create_conversation,

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUp,
   Check,
   ChevronDown,
+  ChevronRight,
   Command,
-  Infinity as InfinityIcon,
   RefreshCw,
-  Send,
   Square,
 } from "lucide-react";
 import {
@@ -21,9 +21,6 @@ interface EffortMeta {
   title: string;
   shortLabel: string;
   subtitle: string;
-  labelColor: string;
-  barGradient: string;
-  showStars: boolean;
 }
 
 const EFFORT_META: Record<string, EffortMeta> = {
@@ -31,86 +28,48 @@ const EFFORT_META: Record<string, EffortMeta> = {
     title: "None",
     shortLabel: "无",
     subtitle: "关闭额外推理，最快响应",
-    labelColor: "text-[#525252]",
-    barGradient: "linear-gradient(90deg, #9ca3af 0%, #6b7280 100%)",
-    showStars: false,
   },
   minimal: {
     title: "Minimal",
     shortLabel: "极低",
     subtitle: "极轻量推理，适合简单问答",
-    labelColor: "text-[#525252]",
-    barGradient: "linear-gradient(90deg, #94a3b8 0%, #64748b 100%)",
-    showStars: false,
   },
   low: {
     title: "Low",
     shortLabel: "低",
     subtitle: "快速响应，轻量思考",
-    labelColor: "text-[#374151]",
-    barGradient: "linear-gradient(90deg, #60a5fa 0%, #3b82f6 100%)",
-    showStars: false,
   },
   medium: {
     title: "Medium",
     shortLabel: "中",
     subtitle: "大多数编码任务的均衡推理",
-    labelColor: "text-[#1d4ed8]",
-    barGradient: "linear-gradient(90deg, #3b82f6 0%, #2563eb 100%)",
-    showStars: false,
   },
   high: {
     title: "High",
     shortLabel: "高",
     subtitle: "更深度的编码与 Agent 推理",
-    labelColor: "text-[#2563eb]",
-    barGradient: "linear-gradient(90deg, #2563eb 0%, #4f46e5 100%)",
-    showStars: false,
   },
   xhigh: {
     title: "Extra High",
     shortLabel: "超高",
     subtitle: "高难度任务的深度推理",
-    labelColor: "text-[#4f46e5]",
-    barGradient: "linear-gradient(90deg, #2563eb 0%, #6366f1 65%, #7c3aed 100%)",
-    showStars: true,
   },
   max: {
     title: "Max",
     shortLabel: "最大",
     subtitle: "复杂任务的极限推理，额度消耗较快",
-    labelColor: "text-[#6d28d9]",
-    barGradient: "linear-gradient(90deg, #1d4ed8 0%, #6366f1 55%, #8b5cf6 100%)",
-    showStars: true,
   },
   ultra: {
     title: "Ultra",
     shortLabel: "Ultra",
     subtitle: "使用额度消耗更快",
-    labelColor: "text-[#7c3aed]",
-    barGradient: "linear-gradient(90deg, #1d4ed8 0%, #5b5bf6 50%, #9353ff 100%)",
-    showStars: true,
   },
   persistent: {
     title: "Persistent",
     shortLabel: "持久",
     subtitle: "持续推进长耗时任务直至完成",
-    labelColor: "text-[#7c3aed]",
-    barGradient: "linear-gradient(90deg, #1d4ed8 0%, #5b5bf6 50%, #9353ff 100%)",
-    showStars: true,
   },
 };
-
-const STAR_SPARKLES = [
-  { left: "10%", top: "30%", size: 2.5, opacity: 0.9 },
-  { left: "18%", top: "68%", size: 2, opacity: 0.7 },
-  { left: "28%", top: "38%", size: 2, opacity: 0.85 },
-  { left: "39%", top: "24%", size: 2, opacity: 0.65 },
-  { left: "48%", top: "66%", size: 2.5, opacity: 0.85 },
-  { left: "60%", top: "32%", size: 2, opacity: 0.75 },
-  { left: "70%", top: "62%", size: 2, opacity: 0.7 },
-  { left: "80%", top: "28%", size: 2.5, opacity: 0.9 },
-];
 
 type OpenMenu = "engine" | "model" | "handoff" | "commands" | null;
 
@@ -141,9 +100,6 @@ function getEffortMeta(value: string, fallbackDesc?: string): EffortMeta {
     title: value,
     shortLabel: value,
     subtitle: fallbackDesc ?? "调节思考强度",
-    labelColor: "text-[#171717]",
-    barGradient: "linear-gradient(90deg, #3b82f6 0%, #2563eb 100%)",
-    showStars: false,
   };
 }
 
@@ -177,6 +133,7 @@ export function Composer() {
   } = useWorkbenchStore();
 
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
   const [slashDismissedText, setSlashDismissedText] = useState<string | null>(
     null
   );
@@ -269,6 +226,16 @@ export function Composer() {
     };
   }, [openMenu, slashAutoOpen, isCommandMenuOpen, composerText]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (el === null) {
+      return;
+    }
+    el.style.height = "auto";
+    const nextHeight = Math.min(200, Math.max(44, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [composerText]);
+
   const activeThread = threads.find((t) => t.id === activeThreadId);
   const isVaultView = activeVaultSession !== null && activeThread === undefined;
   const isRunning =
@@ -317,25 +284,6 @@ export function Composer() {
     [selectedEngine, selectedModelId, activeLiveContextUsage, activeTimelineItems]
   );
 
-  const persistentOption = availableEfforts.find(
-    (e) => e.value === "persistent"
-  );
-  const sliderEfforts =
-    persistentOption !== undefined
-      ? availableEfforts.filter((e) => e.value !== "persistent")
-      : availableEfforts;
-  const isPersistentActive =
-    persistentOption !== undefined && selectedEffort === "persistent";
-
-  const rawSliderIndex = sliderEfforts.findIndex(
-    (e) => e.value === selectedEffort
-  );
-  const sliderIndex = isPersistentActive
-    ? Math.max(0, sliderEfforts.length - 1)
-    : rawSliderIndex >= 0
-      ? rawSliderIndex
-      : 0;
-
   const currentEffortOption =
     availableEfforts.find((e) => e.value === selectedEffort) ??
     availableEfforts[0];
@@ -347,18 +295,13 @@ export function Composer() {
         )
       : null;
 
-  const sliderFraction =
-    sliderEfforts.length > 1
-      ? sliderIndex / (sliderEfforts.length - 1)
-      : 1;
-  const effectiveFraction = isPersistentActive ? 1 : sliderFraction;
-  const capsuleWidth = `calc(26px + (100% - 26px) * ${effectiveFraction})`;
-  const thumbLeft = `calc(1px + (100% - 26px) * ${effectiveFraction})`;
+  const submenuModel =
+    availableModels.find((m) => m.id === (hoveredModelId ?? selectedModelId)) ??
+    null;
 
-  const engineLabel =
-    selectedEngine === "codex" ? "Codex · 默认账号" : "Antigravity · 默认账号";
+  const engineLabel = selectedEngine === "codex" ? "Codex" : "Antigravity";
   const modelButtonLabel = isModelsLoading
-    ? "加载模型中..."
+    ? "加载中..."
     : (currentModel?.displayName ?? "默认模型");
 
   const handleSelectCommand = (cmd: ChatCommand, mode: "fill" | "auto") => {
@@ -376,10 +319,10 @@ export function Composer() {
   };
 
   return (
-    <div className="px-6 py-4 border-t border-[#e5e7eb] bg-white">
+    <div className="px-6 sm:px-8 pt-2 pb-4 bg-white">
       <div
         ref={composerBoxRef}
-        className="relative rounded-lg border border-[#d1d5db] focus-within:border-[#2563eb] bg-white p-3.5 space-y-3 transition-colors"
+        className="relative mx-auto w-full max-w-[820px] rounded-2xl border border-[#e5e7eb] focus-within:border-[#d1d5db] shadow-[0_2px_10px_rgba(0,0,0,0.03)] focus-within:shadow-[0_4px_14px_rgba(0,0,0,0.06)] bg-white px-4 pt-3 pb-2.5 space-y-2 transition-all"
       >
         {/* Slash Commands Popover */}
         {isCommandMenuOpen && (
@@ -499,15 +442,15 @@ export function Composer() {
               }
             }
           }}
-          rows={4}
+          rows={2}
           placeholder="输入任务指令，或输入 / 唤起对话指令（Enter 发送，Shift+Enter 换行）..."
-          className="w-full min-h-[104px] resize-none bg-transparent text-[15px] text-[#171717] placeholder:text-[#9ca3af] focus:outline-none leading-relaxed"
+          className="w-full min-h-[44px] max-h-[200px] resize-none bg-transparent text-[14.5px] text-[#171717] placeholder:text-[#9ca3af] focus:outline-none leading-6 overflow-y-auto"
         />
 
-        <div className="pt-2.5 border-t border-[#f3f4f6] flex flex-wrap items-center justify-between gap-2.5 text-sm">
+        <div className="pt-0.5 flex items-center justify-between gap-2 text-sm">
           <div
             ref={toolbarRef}
-            className="flex flex-wrap items-center gap-2.5"
+            className="flex flex-wrap items-center gap-1 min-w-0"
           >
             {/* Engine selector (custom upward popover) */}
             <div className="relative">
@@ -516,12 +459,12 @@ export function Composer() {
                 onClick={() =>
                   setOpenMenu((prev) => (prev === "engine" ? null : "engine"))
                 }
-                title="选择执行引擎"
-                className="h-9 px-3 rounded-md border border-[#d1d5db] bg-[#f8f9fa] hover:bg-[#f3f4f6] text-[#171717] text-[13.5px] font-medium flex items-center gap-2 cursor-pointer transition-colors"
+                title={`选择执行引擎（当前：${engineLabel} · 默认账号）`}
+                className="h-7 px-2 rounded-lg hover:bg-[#f3f4f6] text-[#4b5563] hover:text-[#171717] text-[12.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <span>{engineLabel}</span>
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-[#6b7280] transition-transform ${
+                  className={`w-3.5 h-3.5 text-[#9ca3af] transition-transform ${
                     openMenu === "engine" ? "rotate-180" : ""
                   }`}
                 />
@@ -576,212 +519,192 @@ export function Composer() {
               )}
             </div>
 
-            {/* Standalone Model selector (custom upward popover) */}
+            {/* Model selector with reasoning effort submenu */}
             <div className="relative">
               <button
                 type="button"
                 disabled={isModelsLoading}
-                onClick={() =>
-                  setOpenMenu((prev) => (prev === "model" ? null : "model"))
-                }
+                onClick={() => {
+                  setHoveredModelId(selectedModelId);
+                  setOpenMenu((prev) => (prev === "model" ? null : "model"));
+                }}
                 title={
                   currentModel?.description ??
                   currentModelsError ??
-                  "选择模型"
+                  "选择模型与思考强度"
                 }
-                className="h-9 px-3 rounded-md border border-[#d1d5db] bg-[#f8f9fa] hover:bg-[#f3f4f6] disabled:opacity-60 disabled:cursor-not-allowed text-[#171717] text-[13.5px] font-medium flex items-center gap-2 cursor-pointer transition-colors max-w-[240px]"
+                className="h-7 px-2 rounded-lg hover:bg-[#f3f4f6] disabled:opacity-60 disabled:cursor-not-allowed text-[#4b5563] hover:text-[#171717] text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors max-w-[230px]"
               >
                 <span className="truncate">{modelButtonLabel}</span>
+                {!isModelsLoading && effortMeta !== null && (
+                  <span className="text-[12px] text-[#9ca3af] font-normal shrink-0">
+                    {effortMeta.shortLabel}
+                  </span>
+                )}
                 <ChevronDown
-                  className={`w-3.5 h-3.5 text-[#6b7280] shrink-0 transition-transform ${
+                  className={`w-3.5 h-3.5 text-[#9ca3af] shrink-0 transition-transform ${
                     openMenu === "model" ? "rotate-180" : ""
                   }`}
                 />
               </button>
 
               {openMenu === "model" && (
-                <div className="absolute bottom-full left-0 mb-2 w-72 max-h-80 overflow-y-auto rounded-lg border border-[#e5e7eb] bg-white shadow-lg py-1.5 z-50">
-                  {availableModels.length > 0 ? (
-                    availableModels.map((m) => {
-                      const active = m.id === selectedModelId;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedModel(selectedEngine, m.id);
-                            setOpenMenu(null);
-                          }}
-                          className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                            active
-                              ? "bg-[#f3f4f6] text-[#171717]"
-                              : "text-[#374151] hover:bg-[#f9fafb]"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[13.5px] font-medium truncate">
-                              {m.displayName}
-                            </div>
-                            {m.description !== undefined &&
-                              m.description.length > 0 && (
-                                <div className="text-[12px] text-[#6b7280] truncate mt-0.5">
-                                  {m.description}
+                <div
+                  onMouseLeave={() => setHoveredModelId(selectedModelId)}
+                  className="absolute bottom-full left-0 mb-2 z-50"
+                >
+                  <div className="relative">
+                    <div className="w-72 max-h-80 overflow-y-auto rounded-xl border border-[#e5e7eb] bg-white shadow-lg py-1.5">
+                      {availableModels.length > 0 ? (
+                        availableModels.map((m) => {
+                          const active = m.id === selectedModelId;
+                          const isHovered = m.id === submenuModel?.id;
+                          const hasEfforts =
+                            m.supportedReasoningEfforts.length > 0;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onMouseEnter={() => setHoveredModelId(m.id)}
+                              onFocus={() => setHoveredModelId(m.id)}
+                              onClick={() => {
+                                setSelectedModel(selectedEngine, m.id);
+                                setOpenMenu(null);
+                              }}
+                              className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                                active
+                                  ? "bg-[#f3f4f6] text-[#171717]"
+                                  : isHovered
+                                    ? "bg-[#f9fafb] text-[#171717]"
+                                    : "text-[#374151] hover:bg-[#f9fafb]"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[13.5px] font-medium truncate">
+                                  {m.displayName}
                                 </div>
-                              )}
+                                {m.description !== undefined &&
+                                  m.description.length > 0 && (
+                                    <div className="text-[12px] text-[#6b7280] truncate mt-0.5">
+                                      {m.description}
+                                    </div>
+                                  )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {active && (
+                                  <Check className="w-4 h-4 text-[#2563eb]" />
+                                )}
+                                {hasEfforts && (
+                                  <ChevronRight className="w-3.5 h-3.5 text-[#9ca3af]" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <div className="px-3.5 py-3 space-y-2.5">
+                          <div className="text-[13px] text-[#6b7280] leading-relaxed">
+                            {currentModelsError !== null
+                              ? `加载模型列表失败：${currentModelsError}`
+                              : "当前未获取到可用模型列表"}
                           </div>
-                          {active && (
-                            <Check className="w-4 h-4 text-[#2563eb] shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })
-                  ) : (
-                    <div className="px-3.5 py-3 space-y-2.5">
-                      <div className="text-[13px] text-[#6b7280] leading-relaxed">
-                        {currentModelsError !== null
-                          ? `加载模型列表失败：${currentModelsError}`
-                          : "当前未获取到可用模型列表"}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (selectedEngine === "codex") {
-                            void loadCodexModels();
-                          } else {
-                            void loadAntigravityModels();
-                          }
-                        }}
-                        className="h-8 px-3 rounded-md border border-[#d1d5db] bg-[#f8f9fa] hover:bg-[#f3f4f6] text-[13px] font-medium text-[#171717] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>重新加载模型</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectedEngine === "codex") {
+                                void loadCodexModels();
+                              } else {
+                                void loadAntigravityModels();
+                              }
+                            }}
+                            className="h-8 px-3 rounded-md border border-[#d1d5db] bg-[#f8f9fa] hover:bg-[#f3f4f6] text-[13px] font-medium text-[#171717] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>重新加载模型</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
+
+                    {/* Reasoning effort secondary submenu */}
+                    {submenuModel !== null &&
+                      submenuModel.supportedReasoningEfforts.length > 0 && (
+                        <div className="absolute bottom-0 left-full pl-1.5 z-50">
+                          <div className="w-60 rounded-xl border border-[#e5e7eb] bg-white shadow-lg py-1.5">
+                            <div className="px-3 py-1.5 border-b border-[#f3f4f6] text-[11.5px] font-medium text-[#6b7280] flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                {submenuModel.displayName}
+                              </span>
+                              <span className="shrink-0 text-[#9ca3af]">
+                                思考强度
+                              </span>
+                            </div>
+                            <div className="py-1 max-h-72 overflow-y-auto">
+                              {submenuModel.supportedReasoningEfforts.map(
+                                (opt) => {
+                                  const meta = getEffortMeta(
+                                    opt.value,
+                                    opt.description
+                                  );
+                                  const isSelectedEffort =
+                                    submenuModel.id === selectedModelId &&
+                                    opt.value === selectedEffort;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      onClick={() => {
+                                        if (
+                                          submenuModel.id !== selectedModelId
+                                        ) {
+                                          setSelectedModel(
+                                            selectedEngine,
+                                            submenuModel.id
+                                          );
+                                        }
+                                        setSelectedEffort(
+                                          selectedEngine,
+                                          opt.value
+                                        );
+                                        setOpenMenu(null);
+                                      }}
+                                      className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                                        isSelectedEffort
+                                          ? "bg-[#f3f4f6] text-[#171717]"
+                                          : "text-[#374151] hover:bg-[#f9fafb]"
+                                      }`}
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-[13px] font-medium text-[#171717]">
+                                            {meta.shortLabel}
+                                          </span>
+                                          {meta.title.toLowerCase() !==
+                                            meta.shortLabel.toLowerCase() && (
+                                            <span className="text-[11.5px] text-[#9ca3af]">
+                                              {meta.title}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[11.5px] text-[#6b7280] truncate mt-0.5">
+                                          {meta.subtitle}
+                                        </div>
+                                      </div>
+                                      {isSelectedEffort && (
+                                        <Check className="w-4 h-4 text-[#2563eb] shrink-0" />
+                                      )}
+                                    </button>
+                                  );
+                                }
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                  </div>
                 </div>
               )}
             </div>
-
-            {/* Codex-style inline reasoning effort pill slider + optional ∞ persistent toggle */}
-            {availableEfforts.length > 0 && effortMeta !== null && (
-              <div
-                title={`思考强度：${effortMeta.title} — ${effortMeta.subtitle}`}
-                className="h-9 pl-3 pr-1.5 rounded-md border border-[#d1d5db] bg-[#f8f9fa] flex items-center gap-2.5 select-none"
-              >
-                <span className="text-[13px] text-[#6b7280] shrink-0">
-                  思考
-                </span>
-
-                {/* Chunky Codex-style gradient pill slider */}
-                <div className="relative w-36 h-7 rounded-full bg-[#eef0f3] border border-[#e2e5ea] flex items-center">
-                  {/* Filled gradient capsule */}
-                  <div
-                    className="relative h-full rounded-full overflow-hidden transition-[width] duration-100"
-                    style={{
-                      width: capsuleWidth,
-                      background: effortMeta.barGradient,
-                    }}
-                  >
-                    {effortMeta.showStars &&
-                      STAR_SPARKLES.map((star, idx) => (
-                        <span
-                          key={idx}
-                          className="pointer-events-none absolute rounded-full bg-white"
-                          style={{
-                            left: star.left,
-                            top: star.top,
-                            width: `${star.size}px`,
-                            height: `${star.size}px`,
-                            opacity: star.opacity,
-                            boxShadow: "0 0 3px rgba(255,255,255,0.9)",
-                          }}
-                        />
-                      ))}
-                  </div>
-
-                  {/* Subtle step dots on unfilled portion */}
-                  {sliderEfforts.length > 1 && (
-                    <div className="pointer-events-none absolute inset-x-[11px] flex items-center justify-between">
-                      {sliderEfforts.map((opt, idx) => (
-                        <span
-                          key={opt.value}
-                          className={`w-1 h-1 rounded-full ${
-                            isPersistentActive || idx <= sliderIndex
-                              ? "bg-transparent"
-                              : "bg-[#cbd5e1]"
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Crisp white circular thumb */}
-                  <div
-                    className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-white border border-black/10 shadow-[0_1px_5px_rgba(0,0,0,0.18)] transition-[left] duration-100"
-                    style={{
-                      left: thumbLeft,
-                    }}
-                  />
-
-                  {/* Native accessible range overlay for smooth drag & click */}
-                  <input
-                    type="range"
-                    aria-label="思考强度"
-                    min={0}
-                    max={Math.max(0, sliderEfforts.length - 1)}
-                    step={1}
-                    value={sliderIndex}
-                    onChange={(e) => {
-                      const nextIdx = Number(e.target.value);
-                      const nextOpt = sliderEfforts[nextIdx];
-                      if (nextOpt !== undefined) {
-                        setSelectedEffort(selectedEngine, nextOpt.value);
-                      }
-                    }}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize m-0"
-                  />
-                </div>
-
-                {persistentOption !== undefined && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isPersistentActive) {
-                        const fallback =
-                          sliderEfforts[sliderEfforts.length - 1]?.value ??
-                          currentModel?.defaultReasoningEffort ??
-                          "";
-                        if (fallback.length > 0) {
-                          setSelectedEffort(selectedEngine, fallback);
-                        }
-                      } else {
-                        setSelectedEffort(
-                          selectedEngine,
-                          persistentOption.value
-                        );
-                      }
-                    }}
-                    title="持久模式（Persistent）：持续执行长耗时任务"
-                    className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-all ${
-                      isPersistentActive
-                        ? "border-[#7c3aed] bg-[#f5f3ff] text-[#7c3aed] shadow-xs"
-                        : "border-[#d1d5db] bg-white text-[#6b7280] hover:text-[#171717] hover:bg-[#f3f4f6]"
-                    }`}
-                  >
-                    <InfinityIcon className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
-                <span
-                  className={`text-[13px] font-semibold min-w-[34px] text-center tabular-nums shrink-0 ${effortMeta.labelColor}`}
-                >
-                  {effortMeta.shortLabel}
-                </span>
-              </div>
-            )}
-
-            {/* Context window circular ring indicator with dark hover tooltip */}
-            <ContextUsageIndicator summary={contextSummary} />
 
             {/* Handoff mode selector (custom upward popover) */}
             {willHandoff && (
@@ -794,15 +717,15 @@ export function Composer() {
                     )
                   }
                   title="跨引擎续接时附带的上下文模式"
-                  className="h-9 px-3 rounded-md border border-[#bfdbfe] bg-[#eff6ff] hover:bg-[#dbeafe] text-[#1e40af] text-[13.5px] font-medium flex items-center gap-2 cursor-pointer transition-colors"
+                  className="h-7 px-2 rounded-lg bg-[#eff6ff] hover:bg-[#dbeafe] text-[#1e40af] text-[12px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <span>
                     {handoffMode === "focused"
-                      ? "续接：Focused 精选摘要"
-                      : "续接：Full 附只读快照"}
+                      ? "续接 · Focused"
+                      : "续接 · Full"}
                   </span>
                   <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#1e40af] transition-transform ${
+                    className={`w-3 h-3 text-[#1e40af] transition-transform ${
                       openMenu === "handoff" ? "rotate-180" : ""
                     }`}
                   />
@@ -859,7 +782,10 @@ export function Composer() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 shrink-0">
+            {/* Context window circular ring indicator with dark hover tooltip */}
+            <ContextUsageIndicator summary={contextSummary} />
+
             <button
               type="button"
               onClick={() =>
@@ -868,33 +794,35 @@ export function Composer() {
                 )
               }
               title="查看或插入对话指令（快捷键 /）"
-              className={`h-9 px-2.5 rounded-md border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+              aria-label="对话指令"
+              className={`h-7 w-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
                 openMenu === "commands"
-                  ? "border-[#171717] bg-[#171717] text-white"
-                  : "border-[#d1d5db] bg-[#f8f9fa] hover:bg-[#f3f4f6] text-[#374151]"
+                  ? "bg-[#171717] text-white"
+                  : "text-[#6b7280] hover:text-[#171717] hover:bg-[#f3f4f6]"
               }`}
             >
               <Command className="w-3.5 h-3.5" />
-              <span>指令</span>
             </button>
             {isRunning ? (
               <button
                 type="button"
                 onClick={() => void interruptActiveTurn()}
-                className="h-9 px-4 rounded-md border border-[#dc2626] bg-[#fef2f2] hover:bg-[#fee2e2] text-[#b91c1c] text-sm font-medium flex items-center gap-2 cursor-pointer"
+                title="停止生成"
+                aria-label="停止生成"
+                className="h-8 w-8 rounded-full bg-[#171717] hover:bg-[#374151] text-white flex items-center justify-center cursor-pointer transition-colors"
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>停止</span>
+                <Square className="w-3 h-3 fill-current" />
               </button>
             ) : (
               <button
                 type="button"
                 disabled={composerText.trim().length === 0}
                 onClick={() => void sendMessage()}
-                className="h-9 px-4 rounded-md bg-[#171717] hover:bg-[#374151] disabled:opacity-40 text-white text-sm font-medium flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+                title="发送（Enter）"
+                aria-label="发送"
+                className="h-8 w-8 rounded-full bg-[#171717] hover:bg-[#374151] disabled:bg-[#e5e7eb] disabled:text-[#9ca3af] text-white flex items-center justify-center cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>发送</span>
+                <ArrowUp className="w-4 h-4 stroke-[2.25]" />
               </button>
             )}
           </div>

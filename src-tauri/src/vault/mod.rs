@@ -2,12 +2,14 @@ pub mod hub_client;
 
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +37,17 @@ pub struct HandoffResult {
     pub preamble: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeProjectCandidate {
+    pub source: String,
+    pub native_id: String,
+    pub name: String,
+    pub folders: Vec<String>,
+    pub updated_at: i64,
+    pub conversation_count: usize,
+}
+
 pub async fn scan_all_sessions(limit: usize) -> Vec<VaultSession> {
     let mut items = Vec::new();
     items.extend(scan_codex_index(limit));
@@ -50,6 +63,131 @@ fn parse_rfc3339_ts(s: &str) -> i64 {
         .unwrap_or(0)
 }
 
+fn read_codex_thread_cwds() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(home) = dirs::home_dir() else {
+        return map;
+    };
+    let Some(db_path) = find_latest_codex_state_db(&home.join(".codex")) else {
+        return map;
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return map;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(1000));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, cwd FROM threads WHERE cwd IS NOT NULL AND trim(cwd) != ''",
+    ) else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return map;
+    };
+    for (id, cwd) in rows.filter_map(Result::ok) {
+        let trimmed = cwd.trim();
+        let normalized = if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/').to_string()
+        } else {
+            trimmed.to_string()
+        };
+        if !normalized.is_empty() {
+            map.insert(id, normalized);
+        }
+    }
+    map
+}
+
+fn read_antigravity_conversation_cwds() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(home) = dirs::home_dir() else {
+        return map;
+    };
+    let db_path = home.join(".gemini/antigravity/conversation_summaries.db");
+    if !db_path.is_file() {
+        return map;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return map;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(1000));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id, project_id, workspace_uris \
+         FROM conversation_summaries \
+         ORDER BY last_modified_time DESC",
+    ) else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1).unwrap_or(None),
+            row.get::<_, Option<String>>(2).unwrap_or(None),
+        ))
+    }) else {
+        return map;
+    };
+
+    let mut raw_rows: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
+    let mut folders_by_project: HashMap<String, Vec<String>> = HashMap::new();
+    for (conv_id, proj_opt, uris_opt) in rows.filter_map(Result::ok) {
+        let mut decoded_paths = Vec::new();
+        if let Some(raw_uris) = uris_opt {
+            if let Ok(uris) = serde_json::from_str::<Vec<String>>(&raw_uris) {
+                for uri in uris {
+                    if let Some(path) = decode_file_uri(&uri) {
+                        if !decoded_paths.iter().any(|existing| existing == &path) {
+                            decoded_paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref pid) = proj_opt {
+            let trimmed = pid.trim();
+            if !trimmed.is_empty() && trimmed != "outside-of-project" {
+                let entry = folders_by_project.entry(trimmed.to_string()).or_default();
+                for path in &decoded_paths {
+                    if !entry.iter().any(|existing| existing == path) {
+                        entry.push(path.clone());
+                    }
+                }
+            }
+        }
+        raw_rows.push((conv_id, proj_opt, decoded_paths));
+    }
+
+    let preferred_by_project: HashMap<String, String> = folders_by_project
+        .into_iter()
+        .filter_map(|(pid, paths)| {
+            let preferred = prefer_existing_folders(paths);
+            preferred.into_iter().next().map(|first| (pid, first))
+        })
+        .collect();
+
+    for (conv_id, proj_opt, decoded_paths) in raw_rows {
+        let direct_existing = decoded_paths
+            .iter()
+            .find(|p| Path::new(p).is_dir())
+            .cloned();
+        let resolved = direct_existing
+            .or_else(|| {
+                proj_opt
+                    .as_deref()
+                    .map(str::trim)
+                    .and_then(|pid| preferred_by_project.get(pid).cloned())
+            })
+            .or_else(|| decoded_paths.into_iter().next());
+        if let Some(cwd) = resolved {
+            map.insert(conv_id, cwd);
+        }
+    }
+    map
+}
+
 fn scan_codex_index(limit: usize) -> Vec<VaultSession> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
@@ -59,6 +197,7 @@ fn scan_codex_index(limit: usize) -> Vec<VaultSession> {
         return Vec::new();
     };
 
+    let thread_cwds = read_codex_thread_cwds();
     let mut by_id: HashMap<String, VaultSession> = HashMap::new();
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let Ok(val) = serde_json::from_str::<Value>(&line) else {
@@ -84,7 +223,7 @@ fn scan_codex_index(limit: usize) -> Vec<VaultSession> {
                 engine: "codex".to_string(),
                 native_id: id.to_string(),
                 title,
-                cwd: None,
+                cwd: thread_cwds.get(id).cloned(),
                 updated_at,
                 source: "codex-index".to_string(),
             },
@@ -98,21 +237,26 @@ fn scan_codex_index(limit: usize) -> Vec<VaultSession> {
 }
 
 async fn scan_antigravity_sessions(limit: usize) -> Vec<VaultSession> {
-    if let Ok(hub_items) = hub_client::list_conversations(limit.min(50) as u32).await {
+    let conv_cwds = read_antigravity_conversation_cwds();
+
+    if let Ok(hub_items) = hub_client::list_conversations(limit.min(100) as u32).await {
         if !hub_items.is_empty() {
             return hub_items
                 .into_iter()
-                .map(|c| VaultSession {
-                    engine: "antigravity".to_string(),
-                    native_id: c.id,
-                    title: c.title,
-                    cwd: None,
-                    updated_at: c
-                        .update_time
-                        .as_deref()
-                        .map(parse_rfc3339_ts)
-                        .unwrap_or(0),
-                    source: "antigravity-hub".to_string(),
+                .map(|c| {
+                    let cwd = conv_cwds.get(&c.id).cloned();
+                    VaultSession {
+                        engine: "antigravity".to_string(),
+                        native_id: c.id,
+                        title: c.title,
+                        cwd,
+                        updated_at: c
+                            .update_time
+                            .as_deref()
+                            .map(parse_rfc3339_ts)
+                            .unwrap_or(0),
+                        source: "antigravity-hub".to_string(),
+                    }
                 })
                 .collect();
         }
@@ -144,11 +288,12 @@ async fn scan_antigravity_sessions(limit: usize) -> Vec<VaultSession> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let title = first_user_snippet(&transcript).unwrap_or_else(|| format!("Antigravity {}", &id[..id.len().min(8)]));
+        let cwd = conv_cwds.get(&id).cloned();
         out.push(VaultSession {
             engine: "antigravity".to_string(),
             native_id: id,
             title,
-            cwd: None,
+            cwd,
             updated_at,
             source: "antigravity-fs".to_string(),
         });
@@ -505,4 +650,372 @@ pub fn create_handoff_snapshot(
         snapshot_path,
         preamble,
     })
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn decode_file_uri(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_path = if let Some(rest) = trimmed.strip_prefix("file://localhost") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        rest
+    } else if trimmed.starts_with('/') {
+        trimmed
+    } else {
+        return None;
+    };
+    let decoded = percent_decode_utf8(raw_path);
+    let cleaned = if decoded.len() > 1 {
+        decoded.trim_end_matches('/').to_string()
+    } else {
+        decoded
+    };
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn parse_flexible_timestamp(raw: &str) -> i64 {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return dt.timestamp();
+    }
+    let with_t = trimmed.replacen(' ', "T", 1);
+    DateTime::parse_from_rfc3339(&with_t)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0)
+}
+
+fn prefer_existing_folders(raw_folders: Vec<String>) -> Vec<String> {
+    let mut deduped: Vec<String> = Vec::new();
+    for folder in raw_folders {
+        let trimmed = folder.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized = if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/').to_string()
+        } else {
+            trimmed.to_string()
+        };
+        if !deduped.iter().any(|existing| existing == &normalized) {
+            deduped.push(normalized);
+        }
+    }
+    let existing: Vec<String> = deduped
+        .iter()
+        .filter(|p| Path::new(p).is_dir())
+        .cloned()
+        .collect();
+    if !existing.is_empty() {
+        existing
+    } else {
+        deduped
+    }
+}
+
+fn find_latest_codex_state_db(codex_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(codex_dir).ok()?;
+    let mut best: Option<(u32, PathBuf)> = None;
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(stem) = name
+            .strip_prefix("state_")
+            .and_then(|s| s.strip_suffix(".sqlite"))
+        {
+            if let Ok(ver) = stem.parse::<u32>() {
+                if best.as_ref().is_none_or(|(cur, _)| ver > *cur) {
+                    best = Some((ver, path));
+                }
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+fn scan_codex_projects() -> Vec<NativeProjectCandidate> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let Some(db_path) = find_latest_codex_state_db(&home.join(".codex")) else {
+        return Vec::new();
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(1000));
+
+    let mut roots_by_project: HashMap<String, Vec<String>> = HashMap::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT project_id, path FROM project_roots ORDER BY project_id, position ASC")
+    {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for row in rows.filter_map(Result::ok) {
+                roots_by_project.entry(row.0).or_default().push(row.1);
+            }
+        }
+    }
+
+    let mut active_thread_cwds: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT cwd FROM threads WHERE COALESCE(archived, 0) = 0 AND cwd IS NOT NULL AND trim(cwd) != ''",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+            for cwd in rows.filter_map(Result::ok) {
+                let trimmed = cwd.trim();
+                let normalized = if trimmed.len() > 1 {
+                    trimmed.trim_end_matches('/').to_string()
+                } else {
+                    trimmed.to_string()
+                };
+                if !normalized.is_empty() {
+                    active_thread_cwds.push(normalized);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let sql = "SELECT p.id, p.name, p.updated_at_ms, COUNT(DISTINCT t.id) \
+               FROM projects p \
+               LEFT JOIN threads t ON t.project_id = p.id AND COALESCE(t.archived, 0) = 0 \
+               GROUP BY p.id \
+               ORDER BY p.position ASC, p.updated_at_ms DESC";
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2).unwrap_or(0),
+            row.get::<_, i64>(3).unwrap_or(0),
+        ))
+    }) else {
+        return out;
+    };
+
+    for (id, raw_name, updated_ms, direct_count) in rows.filter_map(Result::ok) {
+        let folders = prefer_existing_folders(roots_by_project.remove(&id).unwrap_or_default());
+        let name = if !raw_name.trim().is_empty() {
+            raw_name.trim().to_string()
+        } else if let Some(first) = folders.first() {
+            Path::new(first)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Codex 项目".to_string())
+        } else {
+            continue;
+        };
+        let cwd_matched_count = if folders.is_empty() {
+            0
+        } else {
+            active_thread_cwds
+                .iter()
+                .filter(|cwd| {
+                    folders.iter().any(|folder| {
+                        cwd.as_str() == folder.as_str()
+                            || cwd
+                                .strip_prefix(folder.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                })
+                .count()
+        };
+        let conv_count = (direct_count.max(0) as usize).max(cwd_matched_count);
+        out.push(NativeProjectCandidate {
+            source: "codex".to_string(),
+            native_id: id,
+            name,
+            folders,
+            updated_at: updated_ms / 1000,
+            conversation_count: conv_count,
+        });
+    }
+    out
+}
+
+fn scan_antigravity_projects() -> Vec<NativeProjectCandidate> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let db_path = home.join(".gemini/antigravity/conversation_summaries.db");
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(&db_path, flags) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(1000));
+
+    let mut project_name_by_conv: HashMap<String, String> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id, project FROM conversations_fts \
+         WHERE project IS NOT NULL AND trim(project) != ''",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for (conv_id, proj_name) in rows.filter_map(Result::ok) {
+                project_name_by_conv.entry(conv_id).or_insert(proj_name);
+            }
+        }
+    }
+
+    struct AgyAgg {
+        name: Option<String>,
+        folders: Vec<String>,
+        updated_at: i64,
+        conversation_count: usize,
+    }
+
+    let mut by_project: HashMap<String, AgyAgg> = HashMap::new();
+    let sql = "SELECT conversation_id, project_id, workspace_uris, last_modified_time \
+               FROM conversation_summaries \
+               WHERE project_id IS NOT NULL \
+                 AND trim(project_id) != '' \
+                 AND project_id != 'outside-of-project' \
+               ORDER BY last_modified_time DESC";
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2).unwrap_or(None),
+            row.get::<_, Option<String>>(3).unwrap_or(None),
+        ))
+    }) else {
+        return Vec::new();
+    };
+
+    for (conv_id, project_id, workspace_uris_opt, modified_opt) in rows.filter_map(Result::ok) {
+        let ts = modified_opt
+            .as_deref()
+            .map(parse_flexible_timestamp)
+            .unwrap_or(0);
+        let entry = by_project.entry(project_id).or_insert_with(|| AgyAgg {
+            name: None,
+            folders: Vec::new(),
+            updated_at: ts,
+            conversation_count: 0,
+        });
+        entry.conversation_count += 1;
+        if ts > entry.updated_at {
+            entry.updated_at = ts;
+        }
+        if entry.name.is_none() {
+            if let Some(found_name) = project_name_by_conv.get(&conv_id) {
+                let trimmed = found_name.trim();
+                if !trimmed.is_empty() {
+                    entry.name = Some(trimmed.to_string());
+                }
+            }
+        }
+        if let Some(raw_uris) = workspace_uris_opt {
+            if let Ok(uris) = serde_json::from_str::<Vec<String>>(&raw_uris) {
+                for uri in uris {
+                    if let Some(decoded) = decode_file_uri(&uri) {
+                        if !entry.folders.iter().any(|existing| existing == &decoded) {
+                            entry.folders.push(decoded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out: Vec<NativeProjectCandidate> = by_project
+        .into_iter()
+        .filter_map(|(project_id, agg)| {
+            let folders = prefer_existing_folders(agg.folders);
+            let name = agg.name.or_else(|| {
+                folders.first().and_then(|first| {
+                    Path::new(first)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                })
+            })?;
+            if folders.is_empty() && name.trim().is_empty() {
+                return None;
+            }
+            Some(NativeProjectCandidate {
+                source: "antigravity".to_string(),
+                native_id: project_id,
+                name,
+                folders,
+                updated_at: agg.updated_at,
+                conversation_count: agg.conversation_count,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out
+}
+
+pub fn scan_native_projects() -> Vec<NativeProjectCandidate> {
+    let mut items = Vec::new();
+    items.extend(scan_codex_projects());
+    items.extend(scan_antigravity_projects());
+    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_percent_encoded_file_uri() {
+        assert_eq!(
+            decode_file_uri("file:///Users/alice/WorkBuddy/Bio%20Manager/"),
+            Some("/Users/alice/WorkBuddy/Bio Manager".to_string())
+        );
+        assert_eq!(
+            decode_file_uri("file:///Users/alice/%E9%A1%B9%E7%9B%AE"),
+            Some("/Users/alice/项目".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_space_separated_iso_timestamp() {
+        let ts = parse_flexible_timestamp("2026-12-23 06:12:41.503061+00:00");
+        assert!(ts > 1_700_000_000);
+    }
 }

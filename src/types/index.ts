@@ -130,6 +130,15 @@ export interface VaultSession {
   source: string;
 }
 
+export interface NativeProjectCandidate {
+  source: EngineKind;
+  nativeId: string;
+  name: string;
+  folders: string[];
+  updatedAt: number;
+  conversationCount: number;
+}
+
 export interface TranscriptMessage {
   role: "user" | "assistant";
   text: string;

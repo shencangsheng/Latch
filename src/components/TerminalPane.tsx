@@ -336,7 +336,7 @@ export function TerminalPane({
       style={open ? { height: `${height}px` } : undefined}
       className={
         open
-          ? "shrink-0 border-t border-[#e5e7eb] bg-[#fafafa] flex flex-col"
+          ? "shrink-0 border-y border-[#e5e7eb] bg-[#fafafa] flex flex-col"
           : "hidden"
       }
     >

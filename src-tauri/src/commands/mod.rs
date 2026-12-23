@@ -8,7 +8,7 @@ use crate::store::{AccountRecord, AppSettings, Project, SegmentRecord, Store, Th
 use crate::vault::hub_client::{self, AntigravityModelCatalog, HubConversation};
 use crate::vault::{
     create_handoff_snapshot, read_antigravity_transcript, read_codex_transcript, scan_all_sessions,
-    HandoffResult, TranscriptMessage, VaultSession,
+    scan_native_projects, HandoffResult, NativeProjectCandidate, TranscriptMessage, VaultSession,
 };
 use serde_json::Value;
 use tauri::{AppHandle, State};
@@ -211,6 +211,11 @@ pub fn threads_save_timeline(
 #[tauri::command]
 pub async fn vault_scan(limit: Option<usize>) -> Vec<VaultSession> {
     scan_all_sessions(limit.unwrap_or(40)).await
+}
+
+#[tauri::command]
+pub fn vault_scan_projects() -> Vec<NativeProjectCandidate> {
+    scan_native_projects()
 }
 
 #[tauri::command]

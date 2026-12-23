@@ -227,6 +227,14 @@ interface WorkbenchState {
     defaultEngine: EngineKind | null;
     defaultModel: string | null;
   }) => Promise<Project>;
+  importProjects: (
+    items: {
+      name: string;
+      folders: string[];
+      defaultEngine?: EngineKind | null;
+      defaultModel?: string | null;
+    }[]
+  ) => Promise<Project[]>;
   selectProject: (projectId: string) => void;
   selectThread: (threadId: string) => void;
   openVaultSession: (session: VaultSession) => Promise<void>;
@@ -605,7 +613,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           ipc.threadsList(),
           ipc.accountsList(),
           ipc.quotasReadCached(),
-          ipc.vaultScan(40),
+          ipc.vaultScan(120),
           ipc.settingsGet().catch(() => DEFAULT_APP_SETTINGS),
         ]);
 
@@ -693,7 +701,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
 
     refreshVault: async () => {
       try {
-        const vaultSessions = await ipc.vaultScan(40);
+        const vaultSessions = await ipc.vaultScan(120);
         set({ vaultSessions });
       } catch {
         // Keep existing vault list on failure
@@ -736,6 +744,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       }
       await get().createNewThread(project.id);
       return project;
+    },
+
+    importProjects: async (items) => {
+      if (items.length === 0) {
+        return [];
+      }
+      const created: Project[] = [];
+      for (const item of items) {
+        const project = await ipc.projectsAdd({
+          name: item.name,
+          folders: item.folders,
+          defaultEngine: item.defaultEngine ?? null,
+          defaultModel: item.defaultModel ?? null,
+        });
+        created.push(project);
+      }
+      const projects = await ipc.projectsList();
+      set((s) => ({
+        projects,
+        selectedProjectId:
+          s.selectedProjectId ?? created[0]?.id ?? null,
+      }));
+      void get().refreshVault();
+      return created;
     },
 
     selectProject: (projectId) => {

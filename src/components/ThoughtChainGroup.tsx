@@ -314,7 +314,7 @@ export function ThoughtChainGroup({
   }, [items, isLive]);
 
   return (
-    <div className="max-w-4xl">
+    <div className="w-full">
       <button
         type="button"
         onClick={() => setManualOpen(!expanded)}

@@ -87,136 +87,138 @@ export function ChatTimeline({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto px-8 py-6 space-y-5">
-      {blocks.map((block, blockIdx) => {
-        if (block.type === "thought_group") {
-          const isTrailing = blockIdx === blocks.length - 1;
-          return (
-            <ThoughtChainGroup
-              key={block.id}
-              items={block.items}
-              isActiveTrailing={isTurnRunning && isTrailing}
-            />
-          );
-        }
+    <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-6">
+      <div className="mx-auto w-full max-w-[820px] space-y-6 pb-4">
+        {blocks.map((block, blockIdx) => {
+          if (block.type === "thought_group") {
+            const isTrailing = blockIdx === blocks.length - 1;
+            return (
+              <ThoughtChainGroup
+                key={block.id}
+                items={block.items}
+                isActiveTrailing={isTurnRunning && isTrailing}
+              />
+            );
+          }
 
-        const item = block.item;
+          const item = block.item;
 
-        if (item.kind === "user") {
-          return (
-            <div key={item.id} className="flex justify-end">
-              <div className="max-w-3xl px-4 py-3 rounded-lg border border-[#e5e7eb] bg-[#f8f9fa] text-[15px] text-[#171717] whitespace-pre-wrap leading-7">
-                {item.text}
+          if (item.kind === "user") {
+            return (
+              <div key={item.id} className="flex justify-end">
+                <div className="max-w-[80%] px-4 py-2.5 rounded-2xl border border-[#e5e7eb]/70 bg-[#f4f4f5] text-[15px] text-[#171717] whitespace-pre-wrap break-words leading-7">
+                  {item.text}
+                </div>
               </div>
-            </div>
-          );
-        }
+            );
+          }
 
-        if (item.kind === "agent_text") {
-          return (
-            <div key={item.id} className="max-w-4xl space-y-2">
-              <div className="text-xs font-medium text-[#6b7280] flex items-center gap-2">
-                <span className="text-[#171717] font-semibold">
-                  {item.engine === "codex" ? "Codex" : "Antigravity"}
-                </span>
-                {item.streaming && (
-                  <span className="text-[#2563eb]">输出中...</span>
+          if (item.kind === "agent_text") {
+            return (
+              <div key={item.id} className="w-full space-y-2">
+                <div className="text-xs font-medium text-[#6b7280] flex items-center gap-2">
+                  <span className="text-[#171717] font-semibold">
+                    {item.engine === "codex" ? "Codex" : "Antigravity"}
+                  </span>
+                  {item.streaming && (
+                    <span className="text-[#2563eb]">输出中...</span>
+                  )}
+                </div>
+                <MarkdownContent content={item.text} />
+              </div>
+            );
+          }
+
+          if (item.kind === "approval") {
+            return (
+              <div
+                key={item.id}
+                className="w-full rounded-xl border border-[#bfdbfe] bg-[#eff6ff] p-4 space-y-3 text-sm"
+              >
+                <div className="font-semibold text-[#1e3a8a]">需要授权确认</div>
+                <div className="text-[#1f2937] font-mono text-[13px] whitespace-pre-wrap">
+                  {item.prompt}
+                </div>
+                {item.resolved !== undefined ? (
+                  <div className="flex items-center gap-1.5 text-[#16a34a] font-medium">
+                    <Check className="w-4 h-4" />
+                    <span>已处理：{item.resolved}</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    {item.options.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={threadId === null}
+                        onClick={() => {
+                          if (threadId !== null) {
+                            void resolveApproval(
+                              threadId,
+                              item.id,
+                              item.procId,
+                              item.rpcId,
+                              opt.decision,
+                              opt.label,
+                              engine
+                            );
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-md border border-[#d1d5db] bg-white hover:bg-[#f3f4f6] text-[#171717] font-medium cursor-pointer"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
-              <MarkdownContent content={item.text} />
-            </div>
-          );
-        }
+            );
+          }
 
-        if (item.kind === "approval") {
-          return (
-            <div
-              key={item.id}
-              className="max-w-3xl rounded-md border border-[#2563eb] bg-[#eff6ff] p-4 space-y-3 text-sm"
-            >
-              <div className="font-semibold text-[#1e3a8a]">需要授权确认</div>
-              <div className="text-[#1f2937] font-mono text-[13px] whitespace-pre-wrap">
-                {item.prompt}
+          if (item.kind === "handoff") {
+            return (
+              <div
+                key={item.id}
+                className="py-2 flex items-center gap-2 text-xs text-[#6b7280]"
+              >
+                <div className="flex-1 h-px bg-[#e5e7eb]" />
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>
+                  已从 {item.fromEngine === "codex" ? "Codex" : "Antigravity"} 切换至{" "}
+                  {item.toEngine === "codex" ? "Codex" : "Antigravity"}（
+                  {item.mode === "focused" ? "Focused 精选" : "Full 快照"}）
+                </span>
+                <div className="flex-1 h-px bg-[#e5e7eb]" />
               </div>
-              {item.resolved !== undefined ? (
-                <div className="flex items-center gap-1.5 text-[#16a34a] font-medium">
-                  <Check className="w-4 h-4" />
-                  <span>已处理：{item.resolved}</span>
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2.5 pt-1">
-                  {item.options.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={threadId === null}
-                      onClick={() => {
-                        if (threadId !== null) {
-                          void resolveApproval(
-                            threadId,
-                            item.id,
-                            item.procId,
-                            item.rpcId,
-                            opt.decision,
-                            opt.label,
-                            engine
-                          );
-                        }
-                      }}
-                      className="px-3.5 py-2 rounded-md border border-[#d1d5db] bg-white hover:bg-[#f3f4f6] text-[#171717] font-medium cursor-pointer"
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        }
+            );
+          }
 
-        if (item.kind === "handoff") {
+          if (item.kind === "notice") {
+            return (
+              <div
+                key={item.id}
+                className="py-2 flex items-center gap-2 text-xs text-[#6b7280]"
+              >
+                <div className="flex-1 h-px bg-[#e5e7eb]" />
+                <Sparkles className="w-3.5 h-3.5 text-[#2563eb]" />
+                <span>{item.message}</span>
+                <div className="flex-1 h-px bg-[#e5e7eb]" />
+              </div>
+            );
+          }
+
           return (
             <div
               key={item.id}
-              className="py-2 flex items-center gap-2 text-xs text-[#6b7280]"
+              className="w-full rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#991b1b] flex items-start gap-2.5"
             >
-              <div className="flex-1 h-px bg-[#e5e7eb]" />
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              <span>
-                已从 {item.fromEngine === "codex" ? "Codex" : "Antigravity"} 切换至{" "}
-                {item.toEngine === "codex" ? "Codex" : "Antigravity"}（
-                {item.mode === "focused" ? "Focused 精选" : "Full 快照"}）
-              </span>
-              <div className="flex-1 h-px bg-[#e5e7eb]" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="whitespace-pre-wrap">{item.message}</span>
             </div>
           );
-        }
-
-        if (item.kind === "notice") {
-          return (
-            <div
-              key={item.id}
-              className="py-2 flex items-center gap-2 text-xs text-[#6b7280]"
-            >
-              <div className="flex-1 h-px bg-[#e5e7eb]" />
-              <Sparkles className="w-3.5 h-3.5 text-[#2563eb]" />
-              <span>{item.message}</span>
-              <div className="flex-1 h-px bg-[#e5e7eb]" />
-            </div>
-          );
-        }
-
-        return (
-          <div
-            key={item.id}
-            className="max-w-4xl rounded-md border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#991b1b] flex items-start gap-2.5"
-          >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="whitespace-pre-wrap">{item.message}</span>
-          </div>
-        );
-      })}
-      <div ref={bottomRef} />
+        })}
+        <div ref={bottomRef} />
+      </div>
     </div>
   );
 }

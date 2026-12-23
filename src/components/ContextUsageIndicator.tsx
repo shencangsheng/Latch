@@ -38,7 +38,7 @@ export function ContextUsageIndicator({ summary }: Props) {
       <button
         type="button"
         aria-label={`上下文窗口：${clampedPercent}% 已用，${usageLine}`}
-        className="h-9 w-9 rounded-md border border-transparent hover:border-[#e5e7eb] hover:bg-[#f3f4f6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb]/40 flex items-center justify-center cursor-default transition-colors"
+        className="h-7 w-7 rounded-lg hover:bg-[#f3f4f6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563eb]/40 flex items-center justify-center cursor-default transition-colors"
       >
         <svg
           width={RING_SIZE}
