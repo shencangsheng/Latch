@@ -7,8 +7,8 @@ use crate::rpc_bridge::{EngineKind, RpcBridge};
 use crate::store::{AccountRecord, AppSettings, Project, SegmentRecord, Store, ThreadRecord};
 use crate::vault::hub_client::{self, AntigravityModelCatalog, HubConversation};
 use crate::vault::{
-    create_handoff_snapshot, read_antigravity_transcript, scan_all_sessions, HandoffResult,
-    TranscriptMessage, VaultSession,
+    create_handoff_snapshot, read_antigravity_transcript, read_codex_transcript, scan_all_sessions,
+    HandoffResult, TranscriptMessage, VaultSession,
 };
 use serde_json::Value;
 use tauri::{AppHandle, State};
@@ -192,6 +192,23 @@ pub fn threads_delete(state: State<'_, AppState>, thread_id: String) -> AppResul
 }
 
 #[tauri::command]
+pub fn threads_get_timeline(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> AppResult<Vec<Value>> {
+    state.store.get_thread_timeline(&thread_id)
+}
+
+#[tauri::command]
+pub fn threads_save_timeline(
+    state: State<'_, AppState>,
+    thread_id: String,
+    items: Vec<Value>,
+) -> AppResult<()> {
+    state.store.save_thread_timeline(&thread_id, &items)
+}
+
+#[tauri::command]
 pub async fn vault_scan(limit: Option<usize>) -> Vec<VaultSession> {
     scan_all_sessions(limit.unwrap_or(40)).await
 }
@@ -199,6 +216,11 @@ pub async fn vault_scan(limit: Option<usize>) -> Vec<VaultSession> {
 #[tauri::command]
 pub fn vault_read_agy_transcript(conversation_id: String) -> AppResult<Vec<TranscriptMessage>> {
     read_antigravity_transcript(&conversation_id)
+}
+
+#[tauri::command]
+pub fn vault_read_codex_transcript(thread_id: String) -> AppResult<Vec<TranscriptMessage>> {
+    read_codex_transcript(&thread_id)
 }
 
 #[tauri::command]

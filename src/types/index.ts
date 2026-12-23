@@ -162,6 +162,17 @@ export interface HandoffResult {
   preamble: string;
 }
 
+export interface ContextUsage {
+  usedTokens: number;
+  contextWindow: number;
+  totalTokens?: number;
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  source: "engine" | "estimated";
+  updatedAt: number;
+}
+
 export type ItemStatus = "running" | "done" | "error";
 
 export interface ApprovalOption {

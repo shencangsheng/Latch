@@ -2,6 +2,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { ipc, type RpcNotificationEvent, type RpcServerRequestEvent } from "../../lib/ipc";
 import type {
   ChatCommand,
+  ContextUsage,
   ModelOption,
   ReasoningEffortOption,
   TimelineItem,
@@ -155,6 +156,7 @@ export interface AcpCallbacks {
   onError: (nativeSessionId: string, message: string) => void;
   onModelsDiscovered?: (models: ModelOption[]) => void;
   onCommandsDiscovered?: (commands: ChatCommand[]) => void;
+  onContextUsage?: (nativeSessionId: string, usage: ContextUsage) => void;
 }
 
 class AcpAdapter {
@@ -316,10 +318,43 @@ class AcpAdapter {
         name: "handoff-snapshot.md",
       });
     }
-    await ipc.engineRequest(procId, "session/prompt", {
-      sessionId,
-      prompt,
-    });
+    const res = await ipc.engineRequest<Record<string, unknown> | null>(
+      procId,
+      "session/prompt",
+      {
+        sessionId,
+        prompt,
+      }
+    );
+    if (res !== null && typeof res === "object") {
+      const usage = res.usage as Record<string, unknown> | undefined;
+      if (usage !== undefined && usage !== null && typeof usage === "object") {
+        const inputTokens =
+          typeof usage.inputTokens === "number" ? usage.inputTokens : 0;
+        const outputTokens =
+          typeof usage.outputTokens === "number" ? usage.outputTokens : 0;
+        const totalTokens =
+          typeof usage.totalTokens === "number"
+            ? usage.totalTokens
+            : inputTokens + outputTokens;
+        const contextWindow =
+          typeof usage.contextWindow === "number"
+            ? usage.contextWindow
+            : typeof usage.size === "number"
+              ? usage.size
+              : 0;
+        if (totalTokens > 0) {
+          this.callbacks?.onContextUsage?.(sessionId, {
+            usedTokens: Math.max(0, totalTokens),
+            contextWindow: contextWindow > 0 ? contextWindow : 0,
+            inputTokens,
+            outputTokens,
+            source: "engine",
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    }
     if (this.callbacks !== null) {
       this.callbacks.onTurnFinished(sessionId);
     }
@@ -355,6 +390,30 @@ class AcpAdapter {
     }
     const updateType = String(update.sessionUpdate ?? "");
     const now = Date.now();
+
+    if (updateType === "usage_update") {
+      const used =
+        typeof update.used === "number"
+          ? update.used
+          : typeof update.usedTokens === "number"
+            ? update.usedTokens
+            : null;
+      const size =
+        typeof update.size === "number"
+          ? update.size
+          : typeof update.contextWindow === "number"
+            ? update.contextWindow
+            : 0;
+      if (used !== null) {
+        this.callbacks.onContextUsage?.(sessionId, {
+          usedTokens: Math.max(0, used),
+          contextWindow: size > 0 ? size : 0,
+          source: "engine",
+          updatedAt: now,
+        });
+      }
+      return;
+    }
 
     if (updateType === "available_commands_update") {
       const commands = parseAcpCommands(update.availableCommands);

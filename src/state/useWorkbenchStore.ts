@@ -13,6 +13,7 @@ import type {
   AppSettings,
   BinaryStatus,
   ChatCommand,
+  ContextUsage,
   EngineKind,
   GitStatusSummary,
   ModelOption,
@@ -206,6 +207,7 @@ interface WorkbenchState {
   commandsLoading: Record<EngineKind, boolean>;
 
   timelines: Record<string, TimelineItem[]>;
+  contextUsageByThread: Record<string, ContextUsage>;
   nativeToThread: Record<string, string>;
   runningThreads: Record<string, boolean>;
 
@@ -273,7 +275,143 @@ function timelineToTranscript(items: TimelineItem[]): TranscriptMessage[] {
   return out;
 }
 
+function transcriptToTimeline(
+  msgs: TranscriptMessage[],
+  engine: EngineKind,
+  idPrefix: string
+): TimelineItem[] {
+  return msgs.map((m, idx) => {
+    const parsedTs =
+      m.timestamp !== null ? Date.parse(m.timestamp) : Number.NaN;
+    const ts = Number.isFinite(parsedTs) ? parsedTs : idx;
+    return m.role === "user"
+      ? { kind: "user", id: `${idPrefix}-u-${idx}`, text: m.text, ts }
+      : {
+          kind: "agent_text",
+          id: `${idPrefix}-a-${idx}`,
+          engine,
+          text: m.text,
+          streaming: false,
+          ts,
+        };
+  });
+}
+
+function normalizeLoadedTimeline(items: TimelineItem[]): TimelineItem[] {
+  return items.map((item) => {
+    if (item.kind === "agent_text" && item.streaming) {
+      return { ...item, streaming: false };
+    }
+    if (
+      (item.kind === "command" || item.kind === "file_change") &&
+      item.status === "running"
+    ) {
+      return { ...item, status: "done" };
+    }
+    if (item.kind === "approval" && item.resolved === undefined) {
+      return { ...item, resolved: "会话已重启（已失效）" };
+    }
+    return item;
+  });
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
+  const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const loadedTimelineIds = new Set<string>();
+  const loadingTimelineIds = new Set<string>();
+
+  const persistTimelineNow = (threadId: string) => {
+    const existingTimer = persistTimers.get(threadId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      persistTimers.delete(threadId);
+    }
+    const items = get().timelines[threadId] ?? [];
+    void ipc.threadsSaveTimeline(threadId, items).catch(() => {
+      // Ignore persistence errors (e.g. thread deleted concurrently)
+    });
+  };
+
+  const schedulePersistTimeline = (threadId: string, immediate = false) => {
+    if (immediate) {
+      persistTimelineNow(threadId);
+      return;
+    }
+    const existingTimer = persistTimers.get(threadId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+    }
+    const timer = setTimeout(() => {
+      persistTimers.delete(threadId);
+      persistTimelineNow(threadId);
+    }, 400);
+    persistTimers.set(threadId, timer);
+  };
+
+  const loadThreadTimeline = async (threadId: string) => {
+    if (loadedTimelineIds.has(threadId) || loadingTimelineIds.has(threadId)) {
+      return;
+    }
+    if ((get().timelines[threadId]?.length ?? 0) > 0) {
+      loadedTimelineIds.add(threadId);
+      return;
+    }
+    loadingTimelineIds.add(threadId);
+    try {
+      const saved = await ipc.threadsGetTimeline(threadId);
+      if (saved.length > 0) {
+        const normalized = normalizeLoadedTimeline(saved);
+        set((s) => {
+          if ((s.timelines[threadId]?.length ?? 0) > 0) {
+            return s;
+          }
+          return {
+            timelines: {
+              ...s.timelines,
+              [threadId]: normalized,
+            },
+          };
+        });
+        loadedTimelineIds.add(threadId);
+        return;
+      }
+
+      // Fallback for legacy threads created before timeline persistence:
+      // hydrate from the native engine transcript on disk if available.
+      const thread = get().threads.find((t) => t.id === threadId);
+      if (thread !== undefined && thread.activeNativeId !== null) {
+        const msgs =
+          thread.activeEngine === "codex"
+            ? await ipc.vaultReadCodexTranscript(thread.activeNativeId)
+            : await ipc.vaultReadAgyTranscript(thread.activeNativeId);
+        if (msgs.length > 0) {
+          const hydrated = transcriptToTimeline(
+            msgs,
+            thread.activeEngine,
+            "h"
+          );
+          set((s) => {
+            if ((s.timelines[threadId]?.length ?? 0) > 0) {
+              return s;
+            }
+            return {
+              timelines: {
+                ...s.timelines,
+                [threadId]: hydrated,
+              },
+            };
+          });
+          void ipc.threadsSaveTimeline(threadId, hydrated).catch(() => {});
+        }
+      }
+      loadedTimelineIds.add(threadId);
+    } catch {
+      // Allow retry on next selection if transient read fails
+    } finally {
+      loadingTimelineIds.delete(threadId);
+    }
+  };
+
   const patchByNative = (
     nativeId: string,
     updater: (prev: TimelineItem[]) => TimelineItem[]
@@ -283,12 +421,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     if (threadId === null) {
       return;
     }
+    loadedTimelineIds.add(threadId);
     set((s) => ({
       timelines: {
         ...s.timelines,
         [threadId]: updater(s.timelines[threadId] ?? []),
       },
     }));
+    schedulePersistTimeline(threadId, false);
   };
 
   const finishByNative = (nativeId: string) => {
@@ -300,6 +440,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     set((s) => ({
       runningThreads: { ...s.runningThreads, [threadId]: false },
     }));
+    schedulePersistTimeline(threadId, true);
     void get().refreshGitDiff();
   };
 
@@ -311,10 +452,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     finishByNative(nativeId);
   };
 
+  const updateContextByNative = (nativeId: string, usage: ContextUsage) => {
+    const state = get();
+    const threadId = state.nativeToThread[nativeId] ?? state.activeThreadId;
+    if (threadId === null) {
+      return;
+    }
+    set((s) => {
+      const prev = s.contextUsageByThread[threadId];
+      const resolvedWindow =
+        usage.contextWindow > 0
+          ? usage.contextWindow
+          : (prev?.contextWindow ?? 0);
+      return {
+        contextUsageByThread: {
+          ...s.contextUsageByThread,
+          [threadId]: {
+            ...usage,
+            contextWindow: resolvedWindow,
+          },
+        },
+      };
+    });
+  };
+
   codexAdapter.setCallbacks({
     onTimelinePatch: patchByNative,
     onTurnFinished: finishByNative,
     onError: errorByNative,
+    onContextUsage: updateContextByNative,
     onCommandsChanged: () => {
       void get().loadCodexCommands();
     },
@@ -324,6 +490,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     onTimelinePatch: patchByNative,
     onTurnFinished: finishByNative,
     onError: errorByNative,
+    onContextUsage: updateContextByNative,
     onCommandsDiscovered: (discoveredCommands) => {
       set((s) => ({
         apiCommandsByEngine: {
@@ -413,6 +580,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     timelines: {},
+    contextUsageByThread: {},
     nativeToThread: {},
     runningThreads: {},
 
@@ -496,6 +664,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           },
         }));
 
+        if (firstThread !== null) {
+          void loadThreadTimeline(firstThread.id);
+        }
         if (firstProject !== null) {
           void get().refreshGitDiff();
         }
@@ -576,7 +747,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         activeThreadId: firstInProj?.id ?? null,
         activeVaultSession: null,
       });
-      if (firstInProj === undefined && project?.defaultEngine !== null && project?.defaultEngine !== undefined) {
+      if (firstInProj !== undefined) {
+        void loadThreadTimeline(firstInProj.id);
+      } else if (project?.defaultEngine !== null && project?.defaultEngine !== undefined) {
         get().setSelectedEngine(project.defaultEngine);
         if (project.defaultModel !== null) {
           get().setSelectedModel(project.defaultEngine, project.defaultModel);
@@ -601,6 +774,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         selectedEngine: thread.activeEngine,
         selectedAccountId: thread.activeAccountId,
       });
+      void loadThreadTimeline(thread.id);
       void get().refreshGitDiff();
     },
 
@@ -614,27 +788,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         selectedAccountId: accountId,
       });
       const vaultKey = `vault:${session.nativeId}`;
-      if (session.engine === "antigravity") {
-        try {
-          const msgs = await ipc.vaultReadAgyTranscript(session.nativeId);
-          const items: TimelineItem[] = msgs.map((m, idx) =>
-            m.role === "user"
-              ? { kind: "user", id: `v-u-${idx}`, text: m.text, ts: idx }
-              : {
-                  kind: "agent_text",
-                  id: `v-a-${idx}`,
-                  engine: "antigravity",
-                  text: m.text,
-                  streaming: false,
-                  ts: idx,
-                }
-          );
-          set((s) => ({ timelines: { ...s.timelines, [vaultKey]: items } }));
-        } catch (err) {
-          set({
-            statusBanner: `读取 Antigravity 历史记录失败：${err instanceof Error ? err.message : String(err)}`,
-          });
-        }
+      try {
+        const msgs =
+          session.engine === "codex"
+            ? await ipc.vaultReadCodexTranscript(session.nativeId)
+            : await ipc.vaultReadAgyTranscript(session.nativeId);
+        const items = transcriptToTimeline(msgs, session.engine, "v");
+        set((s) => ({ timelines: { ...s.timelines, [vaultKey]: items } }));
+      } catch (err) {
+        const label =
+          session.engine === "codex" ? "Codex" : "Antigravity";
+        set({
+          statusBanner: `读取 ${label} 历史记录失败：${err instanceof Error ? err.message : String(err)}`,
+        });
       }
     },
 
@@ -740,6 +906,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
     },
 
     deleteThread: async (threadId) => {
+      const existingTimer = persistTimers.get(threadId);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+        persistTimers.delete(threadId);
+      }
+      loadedTimelineIds.delete(threadId);
       await ipc.threadsDelete(threadId);
       const threads = await ipc.threadsList();
       const state = get();
@@ -747,7 +919,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         state.activeThreadId === threadId
           ? (threads[0]?.id ?? null)
           : state.activeThreadId;
-      set({ threads, activeThreadId: nextActive });
+      set((s) => {
+        const nextContext = { ...s.contextUsageByThread };
+        delete nextContext[threadId];
+        const nextTimelines = { ...s.timelines };
+        delete nextTimelines[threadId];
+        return {
+          threads,
+          activeThreadId: nextActive,
+          contextUsageByThread: nextContext,
+          timelines: nextTimelines,
+        };
+      });
+      if (nextActive !== null && state.activeThreadId === threadId) {
+        void loadThreadTimeline(nextActive);
+      }
     },
 
     setComposerText: (text) => set({ composerText: text }),
@@ -1087,6 +1273,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
                 }
               : s.timelines,
         }));
+        if (state.activeThreadId !== null) {
+          loadedTimelineIds.add(state.activeThreadId);
+          schedulePersistTimeline(state.activeThreadId, true);
+        }
         return;
       }
 
@@ -1178,6 +1368,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
         promotedFromVault = true;
         vaultSourceEngine = vault.engine;
 
+        loadedTimelineIds.add(thread.id);
         set((s) => ({
           threads,
           activeThreadId: thread.id,
@@ -1188,6 +1379,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
             [thread.id]: vaultItems,
           },
         }));
+        schedulePersistTimeline(thread.id, true);
         void get().refreshGitDiff();
       } else if (threadId === null) {
         await get().createNewThread(state.selectedProjectId);
@@ -1214,6 +1406,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
       const targetAccountId = state.selectedAccountId;
       const existingTimeline = get().timelines[threadId] ?? [];
 
+      loadedTimelineIds.add(threadId);
       set((s) => ({
         composerText: "",
         runningThreads: { ...s.runningThreads, [threadId]: true },
@@ -1225,6 +1418,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           ],
         },
       }));
+      schedulePersistTimeline(threadId, true);
 
       try {
         // Check if we need a handoff snapshot (mid-thread engine switch or continuing an imported vault history without native resume)
@@ -1277,6 +1471,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
               ],
             },
           }));
+          schedulePersistTimeline(threadId, true);
         }
 
         const derivedTitle =
@@ -1409,6 +1604,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
                 ],
               },
             }));
+            schedulePersistTimeline(threadId, true);
           } else {
             throw new Error(
               "未检测到 agy CLI，且 Antigravity 桌面端 Hub 未运行。请先安装 agy 或打开 Antigravity 桌面端。"
@@ -1427,6 +1623,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
             ],
           },
         }));
+        schedulePersistTimeline(threadId, true);
       }
     },
 
@@ -1479,6 +1676,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => {
           ),
         },
       }));
+      schedulePersistTimeline(threadId, true);
     },
   };
 });

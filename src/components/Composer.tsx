@@ -12,8 +12,10 @@ import {
   mergeChatCommands,
   shouldExecuteImmediately,
 } from "../lib/chatCommands";
+import { computeContextSummary } from "../lib/contextUsage";
 import { useWorkbenchStore } from "../state/useWorkbenchStore";
 import type { ChatCommand, EngineKind } from "../types";
+import { ContextUsageIndicator } from "./ContextUsageIndicator";
 
 interface EffortMeta {
   title: string;
@@ -161,6 +163,7 @@ export function Composer() {
     activeVaultSession,
     threads,
     timelines,
+    contextUsageByThread,
     runningThreads,
     setComposerText,
     setSelectedEngine,
@@ -292,6 +295,27 @@ export function Composer() {
   const selectedEffort = selectedEffortByEngine[selectedEngine];
   const currentModel = availableModels.find((m) => m.id === selectedModelId);
   const availableEfforts = currentModel?.supportedReasoningEfforts ?? [];
+
+  const activeTimelineKey =
+    activeThreadId !== null
+      ? activeThreadId
+      : activeVaultSession !== null
+        ? `vault:${activeVaultSession.nativeId}`
+        : null;
+  const activeTimelineItems =
+    activeTimelineKey !== null ? (timelines[activeTimelineKey] ?? []) : [];
+  const activeLiveContextUsage =
+    activeThreadId !== null ? contextUsageByThread[activeThreadId] : undefined;
+  const contextSummary = useMemo(
+    () =>
+      computeContextSummary(
+        selectedEngine,
+        selectedModelId,
+        activeLiveContextUsage,
+        activeTimelineItems
+      ),
+    [selectedEngine, selectedModelId, activeLiveContextUsage, activeTimelineItems]
+  );
 
   const persistentOption = availableEfforts.find(
     (e) => e.value === "persistent"
@@ -755,6 +779,9 @@ export function Composer() {
                 </span>
               </div>
             )}
+
+            {/* Context window circular ring indicator with dark hover tooltip */}
+            <ContextUsageIndicator summary={contextSummary} />
 
             {/* Handoff mode selector (custom upward popover) */}
             {willHandoff && (

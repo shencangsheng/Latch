@@ -239,6 +239,202 @@ pub fn read_antigravity_transcript(conversation_id: &str) -> AppResult<Vec<Trans
     Ok(messages)
 }
 
+fn find_codex_rollout_in_dir(dir: &Path, thread_id: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 6 || !dir.is_dir() {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let suffix_dash = format!("-{}.jsonl", thread_id);
+    let suffix_underscore = format!("_{}.jsonl", thread_id);
+    let exact_name = format!("{}.jsonl", thread_id);
+
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path.is_file() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(&suffix_dash)
+                || name.ends_with(&suffix_underscore)
+                || name == exact_name
+            {
+                return Some(path);
+            }
+        }
+    }
+
+    // Search newest date directories first (e.g. 2026/12/23 before 2026/12/01)
+    subdirs.sort_by(|a, b| b.cmp(a));
+    for sub in subdirs {
+        if let Some(found) = find_codex_rollout_in_dir(&sub, thread_id, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn extract_codex_content_text(content: &Value) -> String {
+    if let Some(s) = content.as_str() {
+        return s.trim().to_string();
+    }
+    let Some(arr) = content.as_array() else {
+        return String::new();
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if let Some(text) = obj.get("text").and_then(Value::as_str) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+fn is_codex_injected_user_context(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("# AGENTS.md")
+        || trimmed.starts_with("<INSTRUCTIONS>")
+        || trimmed.starts_with("<environment_context>")
+        || trimmed.starts_with("<permissions instructions>")
+}
+
+pub fn read_codex_transcript(thread_id: &str) -> AppResult<Vec<TranscriptMessage>> {
+    let clean_id = thread_id.trim();
+    if clean_id.is_empty()
+        || clean_id.contains('/')
+        || clean_id.contains('\\')
+        || clean_id.contains("..")
+    {
+        return Ok(Vec::new());
+    }
+
+    let home = dirs::home_dir()
+        .ok_or_else(|| AppError::Internal("Unable to resolve home directory".into()))?;
+    let sessions_dir = home.join(".codex/sessions");
+    let archived_dir = home.join(".codex/archived_sessions");
+
+    let rollout_path = find_codex_rollout_in_dir(&sessions_dir, clean_id, 0)
+        .or_else(|| find_codex_rollout_in_dir(&archived_dir, clean_id, 0));
+
+    let Some(path) = rollout_path else {
+        return Ok(Vec::new());
+    };
+
+    let file = File::open(&path)?;
+    let mut event_messages: Vec<TranscriptMessage> = Vec::new();
+    let mut response_messages: Vec<TranscriptMessage> = Vec::new();
+
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(val) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let record_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+        let ts = val
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let Some(payload) = val.get("payload") else {
+            continue;
+        };
+
+        if record_type == "event_msg" {
+            let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+            match ptype {
+                "item_completed" => {
+                    let Some(item) = payload.get("item") else {
+                        continue;
+                    };
+                    let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    match itype {
+                        "UserMessage" => {
+                            if let Some(content) = item.get("content") {
+                                let text = extract_codex_content_text(content);
+                                if !text.is_empty() {
+                                    event_messages.push(TranscriptMessage {
+                                        role: "user".to_string(),
+                                        text,
+                                        timestamp: ts,
+                                    });
+                                }
+                            }
+                        }
+                        "AgentMessage" => {
+                            if let Some(content) = item.get("content") {
+                                let text = extract_codex_content_text(content);
+                                if !text.is_empty() {
+                                    event_messages.push(TranscriptMessage {
+                                        role: "assistant".to_string(),
+                                        text,
+                                        timestamp: ts,
+                                    });
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "user_message" => {
+                    if let Some(text) = payload.get("message").and_then(Value::as_str) {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            event_messages.push(TranscriptMessage {
+                                role: "user".to_string(),
+                                text: trimmed.to_string(),
+                                timestamp: ts,
+                            });
+                        }
+                    }
+                }
+                "agent_message" => {
+                    if let Some(text) = payload.get("message").and_then(Value::as_str) {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            event_messages.push(TranscriptMessage {
+                                role: "assistant".to_string(),
+                                text: trimmed.to_string(),
+                                timestamp: ts,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else if record_type == "response_item"
+            && payload.get("type").and_then(Value::as_str) == Some("message")
+        {
+            let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
+            if role == "user" || role == "assistant" {
+                if let Some(content) = payload.get("content") {
+                    let text = extract_codex_content_text(content);
+                    if !text.is_empty()
+                        && (role != "user" || !is_codex_injected_user_context(&text))
+                    {
+                        response_messages.push(TranscriptMessage {
+                            role: role.to_string(),
+                            text,
+                            timestamp: ts,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if !event_messages.is_empty() {
+        Ok(event_messages)
+    } else {
+        Ok(response_messages)
+    }
+}
+
 pub fn create_handoff_snapshot(
     base_dir: &Path,
     thread_id: &str,

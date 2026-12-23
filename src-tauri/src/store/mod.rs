@@ -205,6 +205,12 @@ impl Store {
                 updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS thread_timelines (
+                thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+                items_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_segments_thread_seq ON segments(thread_id, seq);
             CREATE INDEX IF NOT EXISTS idx_threads_project_updated ON threads(project_id, updated_at DESC);
             "#,
@@ -628,6 +634,45 @@ impl Store {
     pub fn delete_thread(&self, thread_id: &str) -> AppResult<()> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
+        Ok(())
+    }
+
+    pub fn get_thread_timeline(&self, thread_id: &str) -> AppResult<Vec<serde_json::Value>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT items_json FROM thread_timelines WHERE thread_id = ?1",
+        )?;
+        let mut rows = stmt.query(params![thread_id])?;
+        if let Some(row) = rows.next()? {
+            let raw: String = row.get(0)?;
+            let parsed = serde_json::from_str::<Vec<serde_json::Value>>(&raw).unwrap_or_default();
+            Ok(parsed)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    pub fn save_thread_timeline(
+        &self,
+        thread_id: &str,
+        items: &[serde_json::Value],
+    ) -> AppResult<()> {
+        let conn = self.lock()?;
+        let exists: bool = conn
+            .prepare("SELECT 1 FROM threads WHERE id = ?1")?
+            .exists(params![thread_id])?;
+        if !exists {
+            return Ok(());
+        }
+        let json = serde_json::to_string(items)
+            .map_err(|e| AppError::Internal(format!("Failed to serialize timeline: {e}")))?;
+        let now = Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO thread_timelines (thread_id, items_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(thread_id) DO UPDATE SET items_json = excluded.items_json, updated_at = excluded.updated_at",
+            params![thread_id, json, now],
+        )?;
         Ok(())
     }
 

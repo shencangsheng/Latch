@@ -11,6 +11,7 @@ import type {
   Project,
   SegmentRecord,
   ThreadRecord,
+  TimelineItem,
   TranscriptMessage,
   VaultSession,
 } from "../types";
@@ -147,11 +148,19 @@ export const ipc = {
     }),
   threadsDelete: (threadId: string) =>
     invoke<void>("threads_delete", { threadId }),
+  threadsGetTimeline: (threadId: string) =>
+    invoke<TimelineItem[]>("threads_get_timeline", { threadId }),
+  threadsSaveTimeline: (threadId: string, items: TimelineItem[]) =>
+    invoke<void>("threads_save_timeline", { threadId, items }),
 
   vaultScan: (limit = 40) => invoke<VaultSession[]>("vault_scan", { limit }),
   vaultReadAgyTranscript: (conversationId: string) =>
     invoke<TranscriptMessage[]>("vault_read_agy_transcript", {
       conversationId,
+    }),
+  vaultReadCodexTranscript: (threadId: string) =>
+    invoke<TranscriptMessage[]>("vault_read_codex_transcript", {
+      threadId,
     }),
 
   hubCreateConversation: (prompt: string, title?: string, model?: string) =>

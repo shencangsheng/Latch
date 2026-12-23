@@ -2,6 +2,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { ipc, type RpcNotificationEvent, type RpcServerRequestEvent } from "../../lib/ipc";
 import type {
   ChatCommand,
+  ContextUsage,
   ModelOption,
   ReasoningEffortOption,
   TimelineItem,
@@ -104,6 +105,7 @@ export interface CodexCallbacks {
   onTurnFinished: (nativeThreadId: string) => void;
   onError: (nativeThreadId: string, message: string) => void;
   onCommandsChanged?: () => void;
+  onContextUsage?: (nativeThreadId: string, usage: ContextUsage) => void;
 }
 
 class CodexAdapter {
@@ -653,6 +655,47 @@ class CodexAdapter {
           return next;
         }
         return [...prev, entry];
+      });
+      return;
+    }
+
+    if (method === "thread/tokenUsage/updated") {
+      const tokenUsage = params.tokenUsage as Record<string, unknown> | undefined;
+      if (tokenUsage === undefined || tokenUsage === null) {
+        return;
+      }
+      const last = tokenUsage.last as Record<string, unknown> | undefined;
+      const total = tokenUsage.total as Record<string, unknown> | undefined;
+      const rawLastTotal =
+        typeof last?.totalTokens === "number" ? last.totalTokens : 0;
+      const rawLastInput =
+        typeof last?.inputTokens === "number" ? last.inputTokens : 0;
+      const rawLastCached =
+        typeof last?.cachedInputTokens === "number"
+          ? last.cachedInputTokens
+          : 0;
+      const rawLastOutput =
+        typeof last?.outputTokens === "number" ? last.outputTokens : 0;
+      const rawCumulativeTotal =
+        typeof total?.totalTokens === "number" ? total.totalTokens : undefined;
+
+      const usedTokens =
+        rawLastTotal > 0 ? rawLastTotal : rawLastInput + rawLastOutput;
+      const modelContextWindow =
+        typeof tokenUsage.modelContextWindow === "number" &&
+        tokenUsage.modelContextWindow > 0
+          ? tokenUsage.modelContextWindow
+          : 0;
+
+      this.callbacks.onContextUsage?.(threadId, {
+        usedTokens: Math.max(0, usedTokens),
+        contextWindow: modelContextWindow,
+        totalTokens: rawCumulativeTotal,
+        inputTokens: rawLastInput,
+        cachedInputTokens: rawLastCached,
+        outputTokens: rawLastOutput,
+        source: "engine",
+        updatedAt: now,
       });
       return;
     }
